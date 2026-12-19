@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #import <Metal/Metal.h>
+#import <objc/message.h>
 #include <cstdio>
 #include <cstdlib>
 #include <vector>

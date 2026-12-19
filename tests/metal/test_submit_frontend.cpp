@@ -25,6 +25,8 @@ struct thread_basic_info_data_t { Time user_time, system_time; };
 using mach_msg_type_number_t=unsigned;
 using thread_info_t=thread_basic_info_data_t *;
 enum { THREAD_BASIC_INFO_COUNT=1, THREAD_BASIC_INFO=1, KERN_SUCCESS=0 };
+#define pthread_mach_thread_np fixture_mach_thread
+#define pthread_threadid_np fixture_threadid
 static auto pthread_mach_thread_np(pthread_t t) { return t; }
 static int thread_info(pthread_t, int, thread_info_t info, unsigned *) {
     ++samples;
@@ -80,6 +82,8 @@ struct Buffer {
     void check(bool ok) { if (!ok) ++errors; }
 };
 #include "submit_frontend.inc"
+#undef pthread_threadid_np
+#undef pthread_mach_thread_np
 
 static void testCommand(bool trace) {
     Buffer cmd;
