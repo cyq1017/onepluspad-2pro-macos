@@ -5,7 +5,7 @@
 #include <assert.h>
 #include <stdlib.h>
 static uint64_t now(void *p) { (void)p; return 100; }
-static void wait(void *p,uint32_t ms) {(void)p;(void)ms;}
+static void wait_ms(void *p,uint32_t ms) {(void)p;(void)ms;}
 int main(void) {
     Sm8750AdspHealth h={.version=SM8750_ADSP_HEALTH_VERSION,.dsp_up=1,.fatal_reports=4};
     h.crash[0]='x';
@@ -28,7 +28,7 @@ int main(void) {
     sg_disable(&g); d.link_generation++;
     assert(sg_observe(&g,&d,7)==SG_OFF);
     SsrCore *c=calloc(1,sizeof(*c)); SsrConfig cfg={0};
-    SsrOps ops={.now_ms=now,.wait=wait};
+    SsrOps ops={.now_ms=now,.wait=wait_ms};
     ssr_core_init(c,&ops,&cfg); ssr_core_abort(c,"test");
     assert(ssr_core_retry(c));
     ssr_core_abort(c,"test"); c->status.release=SSR_RELEASE_UNANSWERED;
