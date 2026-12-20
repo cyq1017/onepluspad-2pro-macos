@@ -45,15 +45,49 @@ std::vector<uint8_t> readFile (const char *path)
   return data;
 }
 
+int hexNibble (uint8_t c)
+{
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
 bool hexDigest (const std::vector<uint8_t> &text, uint8_t out[32])
 {
   if (text.size () < 64) return false;
   for (int i = 0; i < 32; ++i) {
-    unsigned v = 0;
-    if (sscanf (reinterpret_cast<const char *> (text.data ()) + 2 * i, "%2x", &v) != 1) return false;
-    out[i] = uint8_t (v);
+    const int hi = hexNibble (text[2 * i]);
+    const int lo = hexNibble (text[2 * i + 1]);
+    if (hi < 0 || lo < 0) return false;
+    out[i] = uint8_t ((hi << 4) | lo);
   }
   return true;
+}
+
+void testHexDigest ()
+{
+  const char *sample = "0123456789abcdefFEDCBA9876543210"
+                       "00112233445566778899aabbccddeeff";
+  std::vector<uint8_t> exact (reinterpret_cast<const uint8_t *> (sample),
+                              reinterpret_cast<const uint8_t *> (sample) + 64);
+  uint8_t out[32] = {};
+  assert (hexDigest (exact, out));
+  const uint8_t want[32] = {
+    0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef,
+    0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10,
+    0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
+    0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
+  };
+  assert (!memcmp (out, want, sizeof want));
+  std::vector<uint8_t> shortText (exact.begin (), exact.begin () + 63);
+  assert (!hexDigest (shortText, out));
+  std::vector<uint8_t> badLetter = exact;
+  badLetter[63] = 'g';
+  assert (!hexDigest (badLetter, out));
+  std::vector<uint8_t> badSpace = exact;
+  badSpace[0] = ' ';
+  assert (!hexDigest (badSpace, out));
 }
 
 struct Case {
@@ -244,6 +278,7 @@ int main (int argc, char **argv)
     fprintf (stderr, "usage: %s <store header> <empty seed digest> <disk> <store image> <store header image>\n", argv[0]);
     return 2;
   }
+  testHexDigest ();
   Case c;
   c.header = readFile (argv[1]);
   assert (c.header.size () == persist::kBlock);
