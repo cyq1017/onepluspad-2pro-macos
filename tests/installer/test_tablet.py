@@ -951,6 +951,68 @@ class Protocol(unittest.TestCase):
         for line in sent:
             self.check(line)
 
+    def test_resume_after_assemble_completed_when_esp_files_fail(self):
+        flows = TabletFlows('test_low_battery_without_charger_stops_before_any_write')
+        TabletFlows.setUpClass()
+        self.addCleanup(TabletFlows.tearDownClass)
+        flows.setUp()
+        self.addCleanup(flows.doCleanups)
+        t, _ = flows.install('macos')
+        shell = FakeShell(t)
+        sent = []
+        runs = iter(range(200))
+        fail_files = [True]
+
+        def make(mode, **kwargs):
+            kwargs['work'] = flows.dir / f'resume-work-{next(runs)}'
+            inst = tablet.TabletInstaller(mode, **kwargs)
+            orig_files = inst.write_esp_files
+
+            def flaky_files(table, keep):
+                if fail_files:
+                    fail_files.pop()
+                    raise RuntimeError('simulated ESP write failure')
+                return orig_files(table, keep)
+            inst.write_esp_files = flaky_files
+            return inst
+
+        options = dict(shell=shell, fastboot=RecordingFastboot(shell, CFG['disk']), assembly=t.assembly,
+                       board_toml=flows.fx.board_toml, gop_toml=flows.fx.gop_toml)
+        server = setup.Server(sent.append, installer=make, net='true', release={}, reboot=lambda a: None,
+                              installer_options=options, mark=lambda: None)
+        server.online = lambda: True
+        server.start()
+        for action in [dict(action='mode', value='reinstall-macos'), dict(action='layout', id='macos', region='zh_CN'),
+                       dict(action='confirm')]:
+            server.handle(action)
+            if server.worker:
+                server.worker.join()
+        error = json.loads(sent[-1])
+        self.assertEqual((error['screen'], error['step']), ('error', 'boot'))
+        self.assertIn('simulated ESP write failure', error['detail'])
+
+        events_before_resume = len(t.events)
+        resume_start = len(sent)
+        server.handle(dict(action='retry'))
+        server.handle(dict(action='confirm'))
+        server.worker.join()
+        last = json.loads(sent[-1])
+        self.assertEqual(last['screen'], 'done', last)
+        resumed_events = t.events[events_before_resume:]
+        self.assertEqual([e[0] for e in resumed_events if e[0] in ('format', 'flash')], [])
+        self.assertEqual([e for e in resumed_events if e[0] == 'assemble'], [('assemble', MACOS_NAME)])
+        saw_download_or_assemble = False
+        for line in sent[resume_start:]:
+            msg = self.check(line)
+            if msg.get('screen') != 'progress':
+                continue
+            states = {s['id']: s['state'] for s in msg['steps']}
+            if states['download'] == 'active' or states['assemble'] == 'active':
+                saw_download_or_assemble = True
+            if not saw_download_or_assemble:
+                self.assertNotEqual(states['boot'], 'active', msg)
+        self.assertTrue(saw_download_or_assemble)
+
 
 class ProgressRate(unittest.TestCase):
     """The download rate and remaining time the progress screen shows."""
@@ -1002,6 +1064,14 @@ class ProgressRate(unittest.TestCase):
         eta = self.progress.message()['eta_s']
         later = setup.NOMINAL_BYTES['boot'] / setup.WRITE_RATE
         self.assertAlmostEqual(eta, (total - total // 8) / (total // 8 / 90) + later, delta=2)
+
+    def test_local_step_first_update_at_same_timestamp_uses_nominal_rate(self):
+        total = setup.NOMINAL_BYTES['assemble']
+        # First update activates assemble at the same monotonic timestamp (elapsed == 0): must not divide by zero.
+        self.progress.update('assemble', total // 8, total)
+        eta = self.progress.message()['eta_s']
+        want = (total - total // 8 + setup.NOMINAL_BYTES['boot']) / setup.WRITE_RATE
+        self.assertEqual(eta, int(want))
 
 
 if __name__ == '__main__':

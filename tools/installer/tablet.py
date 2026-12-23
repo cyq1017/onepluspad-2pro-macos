@@ -390,6 +390,9 @@ class TabletInstaller(main.Installer):
         need(self.region in REGIONS, 'Choose a region')
         self.manifest['layout'] = self.args.layout
         if resumed:
+            # The assembled ESP files lived only in RAM: re-run assemble before files:macos_esp (like main.py verify-boot).
+            if f'assemble:{MACOS_NAME}' in self.state['completed'] and 'files:macos_esp' not in self.state['completed']:
+                self.state['completed'] = [k for k in self.state['completed'] if k != f'assemble:{MACOS_NAME}']
             new = self.table
             cmd = None
         else:
@@ -465,11 +468,6 @@ class TabletInstaller(main.Installer):
         self.outputs.update(self.assembled['files'])
 
     def write_esp_files(self, table, keep):
-        if self.assembled is None:
-            # The assembly's ESP files were in RAM when the tablet reset: assemble again.
-            self.events.step('download')
-            self.assemble(table)
-            self.events.step('boot')
         tree = Path(self.assembled['esp'])
         with self.esp(write=True, table=table) as root:
             self.saved_work(root)

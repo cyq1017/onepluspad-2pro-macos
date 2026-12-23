@@ -123,9 +123,10 @@ class Progress:
             return None
         now = time.monotonic()
         began, at_start = self.started[name]
+        elapsed = now - began
         if name != 'download':
-            return (self.done[name] - at_start) / (now - began) if self.done[name] > at_start else nominal_rate(name)
-        if now - began < RATE_MIN_SPAN:
+            return (self.done[name] - at_start) / elapsed if elapsed > 0 and self.done[name] > at_start else nominal_rate(name)
+        if elapsed < RATE_MIN_SPAN:
             return None
         start = max(now - RATE_WINDOW, began)
         base = [done for at, done in self.samples[name] if at <= start][-1]
