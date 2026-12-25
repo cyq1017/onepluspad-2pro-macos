@@ -42,6 +42,7 @@ PROGRAMS = [
     ('mformat', 'mtools', 'install bundle ESP image', True),
     ('mmd', 'mtools', 'install bundle ESP image', True),
     ('mcopy', 'mtools', 'install bundle ESP image', True),
+    ('unshare', 'util-linux', 'APFS image assembly', True),
 ]
 
 
@@ -84,6 +85,21 @@ def docker_problems(pin):
         if space < DOCKER_GIB:
             return [f'disk: {where} (Docker) has {space:.0f} GiB free; the build image needs about {DOCKER_GIB} GiB']
     return []
+
+
+def unshare_problems(userns_sysctl=Path('/proc/sys/kernel/apparmor_restrict_unprivileged_userns')):
+    """Check whether unprivileged `unshare -r` works (blocked by default on Ubuntu 24.04 AppArmor)."""
+    result = subprocess.run(['unshare', '-r', 'true'], capture_output=True, text=True)
+    if result.returncode == 0:
+        return []
+    reason = ((result.stderr.strip() or result.stdout.strip()).splitlines() or ['exit ' + str(result.returncode)])[-1]
+    hint = ''
+    try:
+        if userns_sysctl.read_text().strip() == '1':
+            hint = ' (Ubuntu AppArmor restricts unprivileged user namespaces; set kernel.apparmor_restrict_unprivileged_userns=0)'
+    except OSError:
+        pass
+    return [f'host: unshare -r failed ({reason}){hint} (APFS image assembly needs unprivileged user namespaces)']
 
 
 def apple_members(output, inputs, pin):
@@ -134,6 +150,8 @@ def check(output, inputs, pin, digest, *, prebuilt=False):
     if not os.access('/dev/kvm', os.R_OK | os.W_OK):
         problems.append('host: /dev/kvm is missing or not readable and writable by this user (APFS helper VM; '
                         'enable virtualization and add the user to the kvm group)')
+    if sys.platform == 'linux' and shutil.which('unshare'):
+        problems += unshare_problems()
 
     downloads = apple_members(output, inputs, pin)
     if downloads:

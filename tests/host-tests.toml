@@ -1069,6 +1069,11 @@ paths = ["tests/build/test_build_keys.py", "tools/build", "tools/build-support/"
 run = "python3 tests/build/test_build_keys.py"
 
 [[test]]
+name = "build-preflight"
+paths = ["tools/build-support/preflight.py", "tests/build/test_preflight.py"]
+run = "python3 -m unittest -v tests/build/test_preflight.py"
+
+[[test]]
 name = "gop-shot"
 paths = ["userland/gop-shot/"]
 run = "cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Iuserland/gop-shot userland/gop-shot/tests/gop_shot_host.c -o $OUT/t && $OUT/t"
