@@ -189,6 +189,12 @@ void A830Recovery::capture(uint8_t cause,uint64_t detail,A830HangSnapshot *out)
             A830IbState br{};
             readIbs(A8XX_PIPE_BR,&br);
             s.ib1Base=br.ib1Base;s.ib1Rem=br.ib1Rem;s.ib2Base=br.ib2Base;s.ib2Rem=br.ib2Rem;
+            for(uint8_t pipe=0;pipe<2;++pipe) {
+                rops_.readPipe(rops_.context,uint8_t(pipe+1),A8XX_CP_HW_FAULT_STATUS_PIPE,&s.pipeHwFault[pipe]);
+                rops_.readPipe(rops_.context,uint8_t(pipe+1),A8XX_CP_INTERRUPT_STATUS_PIPE,&s.pipeIntStatus[pipe]);
+                rops_.readPipe(rops_.context,uint8_t(pipe+1),A8XX_CP_PIPE_STATUS_PIPE,&s.pipeStatus[pipe]);
+                rops_.readPipe(rops_.context,uint8_t(pipe+1),A8XX_CP_PROTECT_STATUS_PIPE,&s.pipeProtect[pipe]);
+            }
         }
     }
     *out=s;

@@ -40,6 +40,10 @@ static void testInit()
 static void testMinimalRecovery()
 {
     boot();
+    gPipeRegs[A8XX_CP_HW_FAULT_STATUS_PIPE]=0x11;
+    gPipeRegs[A8XX_CP_INTERRUPT_STATUS_PIPE]=0x22;
+    gPipeRegs[A8XX_CP_PIPE_STATUS_PIPE]=0x33;
+    gPipeRegs[A8XX_CP_PROTECT_STATUS_PIPE]=0x44;
     const size_t before=gHw.log.size();
     CHECK(gRecovery.recover(A830FaultHang,0x800000)==kIOReturnSuccess);
     /* Operation order. */
@@ -65,6 +69,7 @@ static void testMinimalRecovery()
     CHECK(s.cause==A830FaultHang && s.detail==0x800000 && s.cxOn && s.gxOn && s.rbbmStatus==0x00800004u);
     CHECK(s.int0Status==A8XX_RBBM_INT_0_HANG_DETECT && s.cpRptr==0x140 && s.cpWptr==0x1c0 && s.ib1Base==0x20004000 &&
           s.ib1Rem==0x30 && s.fence==117 && s.lastSubmitted==120 && s.smmuFsr[0]==2);
+    CHECK(s.pipeHwFault[0]==0x11 && s.pipeIntStatus[0]==0x22 && s.pipeStatus[0]==0x33 && s.pipeProtect[0]==0x44);
     CHECK(adreno830_status.reg==A830_GPU_REG_PHYS(A8XX_RBBM_STATUS) && adreno830_status.expect==(uint64_t(120)<<32|117));
     /* Status: RECOVER S5/S6/S7, RUN; counters. */
     CHECK(gStatus.lost.empty());
@@ -90,6 +95,7 @@ static void testGxOff()
     gOps.during=[&](const std::string &name) {if(name=="gmuStart")gHw.readHook=nullptr;};
     CHECK(gRecovery.recover(A830FaultGmuWatchdog,0)==kIOReturnSuccess);
     CHECK(!gxTouched && !gRecovery.snapshot().gxOn && gRecovery.snapshot().rbbmStatus==0);
+    CHECK(gOps.count("readPipe")==0 && gRecovery.snapshot().pipeHwFault[0]==0 && gRecovery.snapshot().pipeStatus[0]==0);
     CHECK(gHw.writeAt(A830PowerWinGpu,G(A8XX_RBBM_GBIF_HALT),A8XX_RBBM_GBIF_HALT_GX,before)<0);
     CHECK(gHw.writeAt(A830PowerWinGpu,G(A8XX_RBBM_INT_0_MASK),0,before)<0);
     CHECK(adreno830_status.hangs==0);

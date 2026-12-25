@@ -2121,22 +2121,18 @@ void ropIrqRestore(void *)
     g830.gmu.reenableInterrupts();
 }
 IOReturn ropReadPipe(void *,uint8_t pipe,uint32_t reg,uint32_t *value) {return g830.cp.readPipe(pipe,reg,value);}
-/* The hang verdict's snapshot (A830Recovery, before the status block is written and before the GMU is forced off): the CP pipe
- * and SMMU bank registers. */
+/* The hang verdict's snapshot (A830Recovery, before the status block is written and before the GMU is forced off): the SMMU
+ * bank registers when CX is powered (GX pipe fault registers are read inside A830Recovery::capture under gxOn). */
 void ropSnapshot(void *,A830HangSnapshot *snapshot)
 {
     TraceScope scope("snapshot");
-    for(uint8_t pipe=0;pipe<2;++pipe) {
-        g830.cp.readPipe(uint8_t(pipe+1),A8XX_CP_HW_FAULT_STATUS_PIPE,&snapshot->pipeHwFault[pipe]);
-        g830.cp.readPipe(uint8_t(pipe+1),A8XX_CP_INTERRUPT_STATUS_PIPE,&snapshot->pipeIntStatus[pipe]);
-        g830.cp.readPipe(uint8_t(pipe+1),A8XX_CP_PIPE_STATUS_PIPE,&snapshot->pipeStatus[pipe]);
-        g830.cp.readPipe(uint8_t(pipe+1),A8XX_CP_PROTECT_STATUS_PIPE,&snapshot->pipeProtect[pipe]);
-    }
-    const uint8_t banks[2]={g830.board->cb_gpu,g830.board->cb_gmu};
-    for(unsigned i=0;i<2;++i) {
-        const uint64_t cb=g830.smmu.contextOffset(banks[i]);
-        snapshot->smmuFsr[i]=smmuRead(uint32_t(cb+A830_SMMU_CB_FSR));
-        snapshot->smmuFar[i]=smmuFar(cb);
+    if(snapshot->cxOn) {
+        const uint8_t banks[2]={g830.board->cb_gpu,g830.board->cb_gmu};
+        for(unsigned i=0;i<2;++i) {
+            const uint64_t cb=g830.smmu.contextOffset(banks[i]);
+            snapshot->smmuFsr[i]=smmuRead(uint32_t(cb+A830_SMMU_CB_FSR));
+            snapshot->smmuFar[i]=smmuFar(cb);
+        }
     }
     adreno830_board_hang_snapshot(snapshot);
 }
