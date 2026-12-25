@@ -87,6 +87,101 @@ int main() {
     view.online = true;
     assert(publish(&owner, battery, contract, view, 11600) && published->statusUpdates == before + 3);
 
-    puts("PowerSource: ChargerData NotChargingReason is 64-bit and resets on release/stale");
+    // Weak 5 V burst (~40 Hz, issue #618): oscillating voltage/current readings emit once per second.
+    view.limitHeld = false;
+    PbmState weak = makeBattery(4000000, -1500000, true);
+    assert(publish(&owner, weak, contract, view, 20000));
+    const unsigned burstBase = published->statusUpdates;
+    for (uint64_t dt = 25; dt < 1000; dt += 25) {
+        weak.value[PbmUsbVoltage] = (dt % 50 == 0) ? 4971000 : 4260000;
+        weak.value[PbmUsbCurrent] = (dt % 50 == 0) ? 397000 : 0;
+        weak.value[PbmVoltage] = (dt % 50 == 0) ? 4000000 : 3990000;
+        assert(publish(&owner, weak, contract, view, 20000 + dt));
+        assert(published->statusUpdates == burstBase);
+    }
+    weak.value[PbmUsbVoltage] = 4260000;
+    assert(publish(&owner, weak, contract, view, 20999) && published->statusUpdates == burstBase);
+    assert(publish(&owner, weak, contract, view, 21000) && published->statusUpdates == burstBase + 1);
+    for (uint64_t dt = 25; dt < 1000; dt += 25) {
+        weak.value[PbmUsbVoltage] = (dt % 50 == 0) ? 4971000 : 4260000;
+        weak.value[PbmUsbCurrent] = (dt % 50 == 0) ? 397000 : 0;
+        weak.value[PbmVoltage] = (dt % 50 == 0) ? 4000000 : 3990000;
+        assert(publish(&owner, weak, contract, view, 21000 + dt));
+        assert(published->statusUpdates == burstBase + 1);
+    }
+    assert(publish(&owner, weak, contract, view, 22000) && published->statusUpdates == burstBase + 2);
+
+    // Charging state flips announce immediately even with online and percent unchanged.
+    const unsigned chgBase = published->statusUpdates;
+    view.limitHeld = true;
+    assert(publish(&owner, weak, contract, view, 22100) && published->isCharging() == false);
+    assert(published->statusUpdates == chgBase + 1);
+    view.limitHeld = false;
+    assert(publish(&owner, weak, contract, view, 22200) && published->isCharging() == true);
+    assert(published->statusUpdates == chgBase + 2);
+    weak.value[PbmStatus] = 2;
+    weak.value[PbmCurrent] = 1500000;
+    assert(publish(&owner, weak, contract, view, 22300) && published->isCharging() == false);
+    assert(published->statusUpdates == chgBase + 3);
+
+    // External power transitions announce immediately with percent and charging unchanged.
+    assert(publish(&owner, weak, contract, view, 24000));
+    const unsigned extBase = published->statusUpdates;
+    view.online = false;
+    weak.value[PbmUsbOnline] = 0;
+    assert(publish(&owner, weak, contract, view, 24100) && published->statusUpdates == extBase + 1);
+    view.online = true;
+    weak.value[PbmUsbOnline] = 1;
+    assert(publish(&owner, weak, contract, view, 24200) && published->statusUpdates == extBase + 2);
+
+    // Low-battery reserve settling on a weak source flips external and warn within 1 ms (percent unchanged).
+    view.online = false;
+    weak.value[PbmUsbOnline] = 0;
+    assert(publish(&owner, weak, contract, view, 29000));
+    view.online = true;
+    PbmState low = makeBattery(3700000, 1500000, true);
+    low.value[PbmCapacity] = 1000;
+    low.value[PbmChargeCounter] = 1200000;
+    assert(publish(&owner, low, contract, view, 30000));
+    assert(publish(&owner, low, contract, view, 59999));
+    const unsigned warnBase = published->statusUpdates;
+    assert(publish(&owner, low, contract, view, 60000) && published->statusUpdates == warnBase + 1);
+
+    // Critical-battery drop offline and weak-source settling announce immediately.
+    view.online = false;
+    low.value[PbmUsbOnline] = 0;
+    low.value[PbmCapacity] = 300;
+    low.value[PbmChargeCounter] = 360000;
+    assert(publish(&owner, low, contract, view, 61000));
+    const unsigned critBase = published->statusUpdates;
+    low.value[PbmCapacity] = 200;
+    low.value[PbmChargeCounter] = 240000;
+    assert(publish(&owner, low, contract, view, 61100) && published->statusUpdates == critBase + 1);
+
+    view.online = true;
+    low.value[PbmUsbOnline] = 1;
+    assert(publish(&owner, low, contract, view, 70000));
+    assert(publish(&owner, low, contract, view, 99999));
+    const unsigned weakCritBase = published->statusUpdates;
+    assert(publish(&owner, low, contract, view, 100000) && published->statusUpdates == weakCritBase + 1);
+    // Clearing draining at 2% with r.drawn latched flips only r.critical (true -> false).
+    low.value[PbmCurrent] = 0;
+    assert(publish(&owner, low, contract, view, 100100) && published->statusUpdates == weakCritBase + 2);
+
+    // invalidate() resets the 1 s gate so both stale and immediate recovery announce.
+    view.online = false;
+    low.value[PbmUsbOnline] = 0;
+    low.value[PbmCapacity] = 8200;
+    low.value[PbmChargeCounter] = 9840000;
+    assert(publish(&owner, low, contract, view, 101000));
+    const unsigned staleBase = published->statusUpdates;
+    invalidate();
+    valid = dynamic_cast<const OSBoolean *>(published->psProperty("TelemetryValid"));
+    assert(valid && valid->getValue() == false && published->statusUpdates == staleBase + 1);
+    assert(publish(&owner, low, contract, view, 101200));
+    valid = dynamic_cast<const OSBoolean *>(published->psProperty("TelemetryValid"));
+    assert(valid && valid->getValue() == true && published->statusUpdates == staleBase + 2);
+
+    puts("PowerSource: ChargerData NotChargingReason is 64-bit, resets on release/stale, and announces at bounded rate");
     return 0;
 }
