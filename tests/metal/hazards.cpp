@@ -55,6 +55,28 @@ void readsAfterWrites() {
     expect("reading what was written since", step(tracker, image, fragment, 0), waiting(UnitTransfer, fragment));
 }
 
+void aLaterReaderDoesNotResurrectAnEarlierOne() {
+    Tracker tracker;
+    Memory buffer;
+    step(tracker, buffer, compute, 0);
+    // Vertex waits for compute without writing buffer, keeping compute in buffer's readers.
+    tracker.beginScope();
+    tracker.wait(compute, vertex);
+    expect("vertex synchronizes with compute", tracker.take(), waiting(UnitCompute, vertex));
+    // Fragment reads buffer later; this must not make compute's older read appear newer than the wait above.
+    expect("fragment reads without waiting", step(tracker, buffer, fragment, 0), {});
+    expect("vertex waits only for fragment, not compute again", step(tracker, buffer, 0, vertex), waiting(UnitFragment, vertex));
+    // A new compute read after the wait must still be waited on by vertex.
+    Memory other;
+    step(tracker, other, compute, 0);
+    expect("compute reads other without waiting", step(tracker, other, compute, 0), {});
+    tracker.beginScope();
+    tracker.wait(compute, vertex);
+    expect("vertex synchronizes with compute again", tracker.take(), waiting(UnitCompute, vertex));
+    step(tracker, other, compute, 0);
+    expect("vertex waits for the new compute read", step(tracker, other, 0, vertex), waiting(UnitCompute, vertex));
+}
+
 void aWriteSettlesWhatWasBeforeIt() {
     Tracker tracker;
     Memory image;
@@ -171,6 +193,7 @@ void tablesOfBothKinds() {
 
 int main() {
     readsAfterWrites();
+    aLaterReaderDoesNotResurrectAnEarlierOne();
     aWriteSettlesWhatWasBeforeIt();
     dispatchesOnOneBuffer();
     oneBarrierForMany();

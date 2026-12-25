@@ -158,7 +158,7 @@ private:
         uint32_t scope;                                // of the last access
         Access now;                                    // in that scope
         Units writers, readers;                        // in the scopes before it: who wrote last, and who has read since
-        uint32_t written, read;                        // the last of those scopes
+        uint32_t written, read[UnitCount];             // the last of those scopes
         bool everWritten;
 
         void forget() {
@@ -173,7 +173,7 @@ private:
             }
             if (now.reads) {
                 readers |= now.reads;
-                read = scope;
+                forEachBit(now.reads, [&](unsigned u) { read[u] = scope; });
             }
             scope = current;
             now = {};
@@ -185,6 +185,13 @@ private:
         forEachBit(from, [&](unsigned s) {
             forEachBit(to, [&](unsigned t) {
                 if (_synchronized[s][t] <= since) _barrier.waits[s] |= 1 << t;
+            });
+        });
+    }
+    void waitFor(Units from, const uint32_t (&since)[UnitCount], Units to) {
+        forEachBit(from, [&](unsigned s) {
+            forEachBit(to, [&](unsigned t) {
+                if (_synchronized[s][t] <= since[s]) _barrier.waits[s] |= 1 << t;
             });
         });
     }
