@@ -338,6 +338,7 @@ class TabletInstaller(main.Installer):
             env = root / DIR
             if self.channel.run(f'if erhai-self-image {quote(env)}; then echo present; fi') == 'present':
                 return
+            env.mkdir(parents=True, exist_ok=True)
             module, staged = self.assembly(), self.work / 'installer-env'
 
             def arrived(name, done, total):

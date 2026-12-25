@@ -938,6 +938,17 @@ class TabletFlows(unittest.TestCase):
         self.assertEqual([e for e in t.events if e[0] in ('flash', 'erase', 'assemble', 'format', 'table')], [])
         self.assertIn(('mark-boot', 'macos_esp'), t.events)
 
+    def test_update_from_computer_without_esp_installer_dir_creates_it(self):
+        t, _ = self.install('android-macos')
+        store = t.root / 'espfs' / f'sda{t.table.part("macos_esp").number}'
+        shutil.rmtree(store / tablet.DIR)
+        t.events.clear()
+        self.run_installer(self.installer(t, 'update'))
+        files = self.esp_files(t)
+        self.assertEqual(files['EFI/DARWIN/BOOT.BIN'], b'payload test-update')
+        for name in tablet.ENV:
+            self.assertIn(f'{tablet.DIR}/{name}', files)
+
     def test_an_update_without_room_for_another_macos_writes_nothing(self):
         esp = lambda t, rel: t.root / 'espfs' / f'sda{t.table.part("macos_esp").number}' / rel   # noqa: E731
         # What the tablet has of another macOS: all of it; the disk alone; the disk and VERSION (a replacement by a version that
