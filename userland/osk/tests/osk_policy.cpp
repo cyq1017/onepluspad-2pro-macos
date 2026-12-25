@@ -57,6 +57,13 @@ static void testLetters() {
     assert(types({0x05, 7, 0x09, 4, 0x81, 2}));
     assert(!types({0x05, 7, 0x19, 0, 0x29, 0x65, 0x91, 0}));       // an output is not a key
     assert(!types({0x05, 9, 0x19, 1, 0x29, 5, 0x81, 2}));          // mouse buttons 1 to 5
+    assert(!types({0x05, 7, 0x09, 4, 0x81, 3, 0x09, 0x70, 0x81, 2})); // constant padding input is not a key
+    assert(!types({0x05, 7, 0x09, 4, 0x81, 3, 0x81, 2}));           // constant input clears state before next data input
+    assert(types({0x05, 1, 0x0b, 4, 0, 7, 0, 0x81, 2}));           // extended 32-bit usage overrides global page
+    assert(types({0x05, 1, 0x1b, 4, 0, 7, 0, 0x2b, 11, 0, 7, 0, 0x81, 2})); // extended 32-bit usage range
+    assert(!types({0x05, 7, 0xfe, 4, 0xf0, 0x09, 4, 0x81, 2}));     // HID long item payload is skipped
+    assert(!types({0x07, 7, 0, 1, 0, 0x09, 4, 0x81, 2}));           // 4-byte usage page > 0xffff does not wrap
+    assert(!types({0xfe, 4, 0xf0, 0}));                             // truncated long item
     assert(!types({0x05, 7, 0x19, 0, 0x2a, 0xff}));                // cut short
     assert(!types({}));
 }
