@@ -209,6 +209,14 @@ class MenuConfigTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             set_installer(edited.replace("initrd = \"/EFI/erhai", "# initrd = \"/EFI/erhai"), "EFI/erhai-installer/0.17.0-0123abcd")
 
+        # Indented table headers are valid TOML: moving the installer must leave every other entry untouched.
+        indented = edited.replace("[[entry]]", "  [[entry]]")
+        moved_indented = set_installer(indented, "EFI/erhai-installer/0.17.0-0123abcd")
+        self.assertEqual(moved_indented, indented.replace("/EFI/erhai-installer/", "/EFI/erhai-installer/0.17.0-0123abcd/"))
+        before_others = {e["id"]: e for e in parse_unixnu_toml(indented)["entries"] if e["id"] != "installer"}
+        after_others = {e["id"]: e for e in parse_unixnu_toml(moved_indented)["entries"] if e["id"] != "installer"}
+        self.assertEqual(after_others, before_others)
+
     def test_debug_cli(self):
         with tempfile.TemporaryDirectory() as tmp:
             cfg = Path(tmp) / "unixnu.toml"

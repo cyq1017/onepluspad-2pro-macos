@@ -333,7 +333,7 @@ def set_installer(text: str, directory: str) -> str:
         updated = text + '\n[[entry]]\nid = "installer"\ntitle = "Install and update"\ntype = "linux"\n' + "".join(
             f"{key} = {_toml_quote(path, key)}\n" for key, path in files.items())
     else:
-        blocks = re.split(r"^(?=\[)", text, flags=re.M)
+        blocks = re.split(r"^(?=[ \t]*\[)", text, flags=re.M)
         at = next(i for i, block in enumerate(blocks) if re.search(r"""^\s*id\s*=\s*["']installer["']""", block, re.M))
         for key, path in files.items():
             blocks[at] = re.sub(rf"^(\s*{key}\s*=\s*).*$", lambda match: match[1] + _toml_quote(path, key), blocks[at], flags=re.M)
