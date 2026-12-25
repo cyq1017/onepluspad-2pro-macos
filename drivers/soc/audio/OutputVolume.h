@@ -39,7 +39,9 @@ static inline int32_t erhai_output_volume_q15(int percent)
 
 static inline int16_t erhai_output_scale_sample(int16_t sample, int32_t gain_q15)
 {
-    return (int16_t)(((int32_t)sample * gain_q15) / ERHAI_OUTPUT_VOLUME_Q15_ONE);
+    const int32_t product = (int32_t)sample * gain_q15;
+    const int32_t half = ERHAI_OUTPUT_VOLUME_Q15_ONE / 2;
+    return (int16_t)((product + (product < 0 ? -half : half)) / ERHAI_OUTPUT_VOLUME_Q15_ONE);
 }
 
 #ifdef __cplusplus
