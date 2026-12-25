@@ -135,7 +135,7 @@ class PrebuiltTests(unittest.TestCase):
 
     def test_pack_verify_and_hydrate_roundtrip(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             src_out, inputs, dist = self._pack_fresh(root)
             manifest = self.prebuilt['verify_clean_prebuilt'](dist)
             self.assertEqual(manifest['version'], (REPO / 'VERSION').read_text().strip())
