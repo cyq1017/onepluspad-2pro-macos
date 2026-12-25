@@ -847,7 +847,7 @@ class TabletInstaller(main.Installer):
             boot_target, backup / 'boot_a.img', main.AVBTOOL, self.work / 'boot-sealed.img')
         try:
             self.fb.flash('boot_a', sealed)
-        except ValueError:
+        except (ValueError, OSError):
             if backed_up and not replaced:
                 self.install_files(backed_up, esp_device)
             self.fb.flash('boot_a', backup / 'boot_a.img')
