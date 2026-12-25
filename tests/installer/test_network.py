@@ -3,6 +3,7 @@
 """The HTTP proxy typed on the Wi-Fi screen: the server's checks of it, and every request of the session through it
 (erhai-net's clock, the release's assets, Apple's members and FCS key). A network that fails while Apple's FCS key or a
 release asset is fetched, and the environment's own image among those."""
+import errno
 import gzip
 import hashlib
 import http.client
@@ -76,7 +77,11 @@ class Proxy(threading.Thread):
     def stop(self):
         # Closing alone leaves accept() blocked on a descriptor number the next test's socket may take over:
         # shutdown wakes it, and the join keeps this proxy from accepting that socket's connections.
-        self.socket.shutdown(socket.SHUT_RDWR)
+        try:
+            self.socket.shutdown(socket.SHUT_RDWR)
+        except OSError as error:
+            if error.errno != errno.ENOTCONN:
+                raise
         self.socket.close()
         self.join()
 
