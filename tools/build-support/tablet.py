@@ -214,7 +214,7 @@ class Piece(threading.Thread):
                     skip -= len(block)
                 else:
                     self.data += block
-        if self.first + len(self.data) < self.end:
+        if self.end is not None and self.first + len(self.data) < self.end:
             raise ConnectionError(f'the connection closed after {self.first + len(self.data)} of {self.size} bytes')
 
     def run(self):

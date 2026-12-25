@@ -156,7 +156,10 @@ class Asset(http.server.BaseHTTPRequestHandler):
             self.send_error(server.refuse or 416)
             return
         self.send_response(206 if server.ranges else 200)
-        self.send_header('Content-Length', str(end - at))
+        if server.sized:
+            self.send_header('Content-Length', str(end - at))
+        else:
+            self.close_connection = True
         if server.ranges:
             self.send_header('Content-Range', f'bytes {at}-{end - 1}/{len(server.content)}')
         self.end_headers()
@@ -169,7 +172,7 @@ class Asset(http.server.BaseHTTPRequestHandler):
 class ReleaseAssets(unittest.TestCase):
     def setUp(self):
         self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Asset)
-        self.server.content, self.server.each, self.server.ranges = os.urandom(1 << 20), 1 << 30, True
+        self.server.content, self.server.each, self.server.ranges, self.server.sized = os.urandom(1 << 20), 1 << 30, True, True
         self.server.refuse, self.server.asked, self.server.silent, self.server.answers = None, [], 0, 1 << 30
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
@@ -222,6 +225,15 @@ class ReleaseAssets(unittest.TestCase):
         self.server.ranges = False
         (self.dir / 'asset.part').write_bytes(self.server.content[:4096])
         self.fetched([0])
+
+    def test_a_server_without_length_delivers_the_file(self):
+        errors = []
+        previous = threading.excepthook
+        threading.excepthook = errors.append
+        self.addCleanup(setattr, threading, 'excepthook', previous)
+        self.server.ranges = self.server.sized = False
+        self.fetched([0])
+        self.assertEqual(errors, [])
 
     def test_a_part_of_another_file_is_fetched_whole(self):
         (self.dir / 'asset.part').write_bytes(bytes(4096))
