@@ -77,7 +77,7 @@ public:
     void retain() {++references;}
     void release() override {--references;}
 
-    IOSurfaceDeviceCache *deviceCacheForAccelerator(void *accelerator,unsigned buffer,unsigned plane)
+    IOSurfaceDeviceCache *findDeviceCache(void *accelerator,unsigned buffer,unsigned plane)
     {
         lock.lock();
         IOSurfaceDeviceCache *found=nullptr;
@@ -141,7 +141,7 @@ void cacheMemoryValid(IOSurfaceDeviceCache *,bool) __asm("__ZN20IOSurfaceDeviceC
 void eventSignal(IOSurfaceSharedEvent *,uint64_t) __asm("__ZN20IOSurfaceSharedEvent15signalCompletedEy");
 IOSurfaceDeviceCache *cacheOf(OSObject *s,void *accelerator,unsigned buffer,unsigned plane)
 {
-    return static_cast<IOSurface *>(s)->deviceCacheForAccelerator(accelerator,buffer,plane);
+    return static_cast<IOSurface *>(s)->findDeviceCache(accelerator,buffer,plane);
 }
 void cacheSetControl(IOSurfaceDeviceCache *cache,void *context,DeviceCacheControl f) {cache->setControlFunc(context,f);}
 int cacheSetCurrent(IOSurfaceDeviceCache *cache)
