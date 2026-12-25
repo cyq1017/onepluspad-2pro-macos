@@ -83,7 +83,7 @@ static inline void touch_spi_pace(touch_spi *s) { s->clk ? s->paceHigh() : s->pa
 static inline void touch_spi_pace_queued(touch_spi *s) { ++s->queuedPaces; touch_spi_pace(s); }
 static inline void touch_spi_pace_loaded(touch_spi *s, uint32_t sample) { s->paceHighAfterLoad(sample); }
 static inline void touch_delay_us(unsigned) {}
-static inline void touch_sleep_ms(unsigned) {}
+[[maybe_unused]] static inline void touch_sleep_ms(unsigned) {}
 
 namespace {
 
