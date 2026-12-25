@@ -1212,7 +1212,11 @@ paths = ["userland/bench/", "drivers/soc/frametrace/"]
 run = '''
 cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all userland/bench/tests/test_bench_host.c -lm -o "$OUT/test_bench_host"
 "$OUT/test_bench_host"
-cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -pthread userland/bench/erhai-bench.c -o "$OUT/erhai-bench"
+bench_libs=()
+if [ "$(uname -s)" = Darwin ]; then
+  bench_libs=(-framework CoreFoundation -framework CoreGraphics -framework IOKit)
+fi
+cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -pthread userland/bench/erhai-bench.c "${bench_libs[@]}" -o "$OUT/erhai-bench"
 "$OUT/erhai-bench" cpu 0.1 2
 "$OUT/erhai-bench" wakeup 0.2 1000 0
 "$OUT/erhai-bench" wakeup 0.2 1000 2
