@@ -1017,6 +1017,11 @@ static void switching()
     CHECK(rings.current()==High && rig.ran.back()==11);
     rig.ran.clear();
 
+    /* After Low finishes a turn early, an uncontested return to Low must not inherit the old TurnNs window. */
+    CHECK(!put(Low,22) && !put(High,23));
+    rig.run();
+    CHECK(done({23,22}) && !rings.failed() && rig.faults.empty());
+
     /* Writes the GMU's fence dropped are given again. */
     CHECK(!put(Low,29));
     rig.run();

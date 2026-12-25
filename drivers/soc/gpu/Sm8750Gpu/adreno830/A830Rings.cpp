@@ -121,7 +121,7 @@ bool A830Rings::arrived()
         low_until_=now+a830NsToAbs(TurnNs);
         a830CallEnterDelayed(turn_over_,low_until_);
         waiting_=0;
-    }
+    } else low_until_=0;
     const uint32_t us=uint32_t(a830AbsToNs(now-asked_)/1000);
     if(times_.add(us))times_.longest=us;
     return true;
