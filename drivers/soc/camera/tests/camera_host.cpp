@@ -1722,8 +1722,19 @@ static void testLiveTargets() {
     l.r.ops.liveLimit = 14;
     PairLayout pair;
     CHECK(pairLayout(front ? 1632 : 2104, front ? 1224 : 1560, pair));
-    unsigned overlaps = 0;
+    unsigned overlaps = 0, frameInvalidates = 0, partialPayloadInvalidates = 0;
     l.r.ops.invalidateHook = [&](const void *p, uint64_t n) {
+      if (!l.r.b.mem.empty()) {
+        const uintptr_t base = reinterpret_cast<uintptr_t>(l.r.b.mem.data());
+        const uintptr_t a = reinterpret_cast<uintptr_t>(p);
+        const uintptr_t end = a + uintptr_t(n);
+        const bool hit0 = a < base + pair.payload && base < end;
+        const bool hit1 = a < base + pair.second + pair.payload && base + pair.second < end;
+        if (hit0 || hit1) {
+          if ((a == base || a == base + pair.second) && n == pair.payload) ++frameInvalidates;
+          else ++partialPayloadInvalidates;
+        }
+      }
       if (l.r.b.aupFifo.empty() || l.r.b.mem.empty()) return;
       const uintptr_t q = reinterpret_cast<uintptr_t>(l.r.b.mem.data()) + ((uint64_t(l.r.b.aupFifo.front()) << 8) - kIovaWindowBase);
       const uintptr_t a = reinterpret_cast<uintptr_t>(p);
@@ -1731,8 +1742,37 @@ static void testLiveTargets() {
     };
     const auto &res = l.run();
     dumpOnFailure(l, res, "T12");
-    CHECK(res.ok && overlaps == 0 && res.aeCount > 0 && res.aeWrites > 0 && l.r.ops.missingSum == 0);
+    CHECK(res.ok && overlaps == 0 && partialPayloadInvalidates == 0 && frameInvalidates == l.r.ops.liveFrames &&
+          res.aeCount > 0 && res.aeWrites > 0 && l.r.ops.missingSum == 0);
     verify(l.r.b);
+  }
+  {   // T12b: non-live exposureLoop() invalidates the whole frame once per AE sample (rear padded != bpl exercises aeStride())
+    Rig r;
+    Survey survey = r.survey();
+    PowerOptions po;
+    Session<TestOps> session(r.ops, po);
+    StreamOptions opt;
+    opt.pattern = false;
+    opt.ae = true;
+    opt.frames = 1;
+    unsigned wholeFrameInvalidates = 0, partialInvalidates = 0;
+    uint32_t frameBytes = 0;
+    r.ops.stepHook = [&](int step) {
+      if (step == kStepL3Memory) {
+        FrameLayout layout;
+        CHECK(frameLayout(2104, 1560, layout));
+        frameBytes = layout.payload;
+      }
+    };
+    r.ops.invalidateHook = [&](const void *p, uint64_t n) {
+      if (!frameBytes) return;
+      if (p == r.b.mem.data() && n == frameBytes) ++wholeFrameInvalidates;
+      else if (n < frameBytes) ++partialInvalidates;
+    };
+    Stream<TestOps> stream(r.ops, session, opt);
+    const auto &res = stream.run(Sensor::rear, r.loader, r.pmic, r.so, survey);
+    CHECK(res.ok && res.aeCount > 0 && wholeFrameInvalidates == res.aeCount && partialInvalidates == 0);
+    verify(r.b);
   }
   {   // T13: the bounded probe with two targets
     LiveRun l(true);

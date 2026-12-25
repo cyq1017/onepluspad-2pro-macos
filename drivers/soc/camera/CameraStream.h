@@ -1160,18 +1160,18 @@ class Stream {
         firstSeq = sequence_;
       }
       if (opt.liveDiagnostics && r_.bufDone <= 20) traceLiveFrame();
-      if (opt.liveProbeFrames) {
-        if (r_.bufDone >= opt.liveProbeFrames) break;
-      } else if (sofTicks_ && sequence_ > completedSequence_) {
-        const uint64_t missing = sequence_ - completedSequence_ - 1;
-        ops.cacheInvalidate(frameCpu(), r_.frameBytes);
-        ops.liveFrame(frameCpu(), r_, sequence_, sofTicks_, missing);
+      if (opt.liveProbeFrames && r_.bufDone >= opt.liveProbeFrames) break;
+      const bool deliver = !opt.liveProbeFrames && sofTicks_ && sequence_ > completedSequence_;
+      const bool sample = aeOn() && r_.bufDone >= nextAe;
+      if (deliver || sample) ops.cacheInvalidate(frameCpu(), r_.frameBytes);
+      if (deliver) {
+        ops.liveFrame(frameCpu(), r_, sequence_, sofTicks_, sequence_ - completedSequence_ - 1);
         completedSequence_ = sequence_;
-      } else {
+      } else if (!opt.liveProbeFrames) {
         ops.livePaced(1);
       }
       sofTicks_ = 0;
-      if (aeOn() && r_.bufDone >= nextAe) {
+      if (sample) {
         current = AeStep{};
         current.exposure = r_.exposure;
         current.gain = r_.gain;
@@ -1379,7 +1379,6 @@ class Stream {
       if (padded == bpl) return aeStride_ = bpl;
       const uint64_t from = r_.frameBytes > 65536 ? r_.frameBytes - 65536 : 0;
       const uint8_t *frame = frameCpu();
-      ops.cacheInvalidate(frame + from, r_.frameBytes - from);
       uint64_t last = 0;
       for (uint64_t i = r_.frameBytes; i-- > from;)
         if (frame[i]) {
@@ -1391,7 +1390,7 @@ class Stream {
     return aeStride_;
   }
   // Rows in pairs at 64 places down the frame (all four Bayer positions), every pixel of them, from the buffer the last frame was
-  // written to (invalidated from the caches first).
+  // written to (the caller has invalidated the frame from the caches).
   void aeSample(AeStep &st)
   {
     const uint32_t bpl = raw10Bytes(r_.width), stride = aeStride();
@@ -1403,7 +1402,6 @@ class Stream {
         const unsigned y = y0 + dy;
         if (uint64_t(y) * stride + bpl > r_.frameBytes) break;
         const uint8_t *line = frameCpu() + uint64_t(y) * stride;
-        ops.cacheInvalidate(line, bpl);
         for (unsigned x = 0; x + 3 < r_.width; x += 4) {
           const uint8_t *g = line + x / 4 * 5;
           for (unsigned j = 0; j < 4; ++j) {
@@ -1442,6 +1440,7 @@ class Stream {
     for (unsigned k = 0; k < opt.aeSteps; ++k) {
       for (unsigned i = 0; i < wait; ++i)
         if (!waitFrame(false)) return false;
+      ops.cacheInvalidate(frameCpu(), r_.frameBytes);
       AeStep &st = r_.ae[r_.aeCount < StreamResult::kAeLog ? r_.aeCount : StreamResult::kAeLog - 1];
       st = AeStep();
       st.exposure = r_.exposure;
