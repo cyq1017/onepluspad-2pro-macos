@@ -162,7 +162,7 @@ def assemble(os_image, disk, logical, uuids, mkapfs, container=None, scratch=Non
     end = main[0] + (container or main[1])
     with open(disk, 'r+b') as handle:
         for offset, data in gpt(logical):
-            if offset < end:
+            if container is None or offset < end:
                 handle.seek(offset)
                 handle.write(data)
     with tempfile.TemporaryDirectory(dir=scratch or Path(disk).parent) as folder:

@@ -65,6 +65,59 @@ class PartitionTableEnd(unittest.TestCase):
         self.assertEqual(bytes(disk), bytes(len(disk)))   # nothing else in those pages
         self.assertEqual(max(pages), logical // PAGE - 1)
 
+    def test_assemble_writes_backup_gpt_unless_staged(self):
+        logical = 64 << 30
+        _, main = system_disk.geometry(logical)
+        expected = {offset: data for offset, data in system_disk.gpt(logical)}
+
+        def capture(container):
+            writes = {}
+
+            class FakeHandle:
+                def __init__(self, *a, **kw):
+                    self.pos = 0
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *a):
+                    return False
+
+                def seek(self, offset):
+                    self.pos = offset
+
+                def write(self, data):
+                    writes[self.pos] = bytes(data)
+
+                def truncate(self, size):
+                    pass
+
+                def close(self):
+                    pass
+
+            fake_tools = types.SimpleNamespace(
+                ROLES={'D': 1, 'B': 2, 'V': 3},
+                Image=lambda *a, **kw: types.SimpleNamespace(
+                    map=types.SimpleNamespace(flush=lambda: None),
+                    handle=FakeHandle(),
+                ),
+                add_volumes=lambda *a, **kw: None,
+            )
+            with tempfile.TemporaryDirectory() as folder:
+                disk = Path(folder) / 'disk.img'
+                with mock.patch.object(system_disk, 'volume_tools', return_value=fake_tools), \
+                        mock.patch.object(system_disk, 'isc_container'), \
+                        mock.patch.object(system_disk, 'copy_into'), \
+                        mock.patch.object(system_disk, 'volumes', return_value={}), \
+                        mock.patch('builtins.open', side_effect=lambda *a, **kw: FakeHandle()):
+                    system_disk.assemble(None, disk, logical, {'Data': 'd', 'Preboot': 'p', 'VM': 'v'},
+                                         'mkapfs', container=container)
+            return writes
+
+        self.assertEqual(capture(None), expected)
+        staged = capture(main[1])
+        self.assertEqual(staged, {offset: data for offset, data in expected.items() if offset < main[0] + main[1]})
+
 
 class VolumeJob(unittest.TestCase):
     def test_own_volume_mounts_after_the_written_one(self):
