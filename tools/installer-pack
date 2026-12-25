@@ -101,7 +101,7 @@ def main():
     def add(role, path):
         destination = names.get(role, path.name)
         target = out / destination
-        if path != target:
+        if path.resolve() != target:
             shutil.copyfile(path, target)
         files[role] = dict(name=destination, bytes=target.stat().st_size, sha256=digest(target))
     hook = runpy.run_path(str(REPO / 'tools/boot-hook.py'))

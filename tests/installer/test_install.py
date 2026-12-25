@@ -2550,6 +2550,45 @@ class Acceptance(unittest.TestCase):
                 expected.append(('flash', 'boot_a', b'old-boot'))
                 self.assertEqual(calls, expected)
 
+    def test_installer_pack_accepts_symlinked_output_dir(self):
+        real_out = self.root / 'pack-sym-real'
+        real_out.mkdir()
+        link_out = self.root / 'pack-sym-link'
+        link_out.symlink_to(real_out)
+        pack_dir = self.root / 'pack-sym-src'
+        (pack_dir / 'esp-files/EFI/UniXNU').mkdir(parents=True)
+        (pack_dir / 'esp-files/EFI/UniXNU/UniXNU.efi').write_bytes(b'unixnu-efi-binary')
+        stage0 = pack_dir / 'stage0.bin'
+        stage0.write_bytes(self.stage0_bytes)
+        uefi_esp = pack_dir / 'uefi-esp.img'
+        uefi_esp.write_bytes(self.uefi_esp_bytes)
+        installer_img = pack_dir / 'installer.img'
+        installer_img.write_bytes(self.installer_bytes)
+        volumes = self.root / 'pack-sym-volumes'
+        volumes.mkdir()
+        disk = volumes / 'disk.img'
+        with disk.open('wb') as stream:
+            stream.truncate(disk_capacity_mib('macos') * 1024 ** 2)
+        seed = struct.pack('<8sIIQQ', b'DBRDISK1', 1, 4096, disk.stat().st_size, 0)
+        payload = link_out / 'BOOT.BIN'
+        payload.write_bytes(struct.pack('<4I1024s', 0, 0, len(seed), 0, b'') + seed)
+        (volumes / 'disk.json').write_text('{}')
+        (volumes / 'root-inventory.json').write_text(json.dumps(dict(root_stat=root_inputs.disk_stat(disk), records=[])))
+        (volumes / 'apple.trustcache').write_bytes(b'apple')
+        (volumes.parent / 'desktop.toml').write_text('[settings]\nlocale = "en_US"\n')
+        pack = runpy.run_path(str(REPO / 'tools/installer-pack'))
+        argv = ['installer-pack', '--output', str(link_out), '--layout', 'macos', '--version', '0.4.0-test',
+                '--disk', str(disk), '--payload', str(payload), '--esp-files', str(pack_dir / 'esp-files'),
+                '--stage0', str(stage0), '--uefi-esp', str(uefi_esp), '--installer-image', str(installer_img),
+                '--update-only']
+        with patch.object(sys, 'argv', argv), \
+                patch.object(pack['system_disk'], 'store_image', side_effect=AssertionError), \
+                patch.object(pack['system_disk'], 'store_header_image', side_effect=AssertionError), \
+                patch.object(subprocess, 'run', side_effect=AssertionError), \
+                patch.object(menu_config, 'generate_unixnu_toml', side_effect=AssertionError):
+            pack['main']()
+        self.assertEqual(json.loads((real_out / 'install.json').read_text())['layout'], 'macos')
+
     def test_execute_switch(self):
         base = ['--serial', SERIAL, '--bundle', str(self.bundle), '--work', str(self.root / 'cli')]
         for argv in (['update', *base, '--execute'], ['install', *base, '--keep-android-linux', '--execute'],
