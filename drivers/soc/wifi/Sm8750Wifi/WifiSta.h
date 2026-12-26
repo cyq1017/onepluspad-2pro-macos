@@ -767,7 +767,7 @@ inline bool postAssoc(Sta &s)
   r.firstChannel = uint8_t(s.choice.channel >= 149 ? 149 : s.choice.channel >= 100 ? 100 : s.choice.channel >= 52 ? 52 : 36);
   r.channelCount = uint8_t(s.choice.channel >= 149 ? 5 : s.choice.channel >= 100 ? 12 : 4);
   r.ht = s.phy.kind != kPhyLegacy;
-  r.vht = s.phy.kind >= kPhyVht && s.choice.net.vhtCapSeen;
+  r.vht = (s.phy.peerFlags & kWmiPeerFlagVht) != 0;
   r.vhtCap = s.phy.ownVhtCap;
   r.he = s.phy.kind == kPhyHe ? &s.phy.ownHe : nullptr;
   r.wmm = s.phy.qos;
@@ -814,7 +814,7 @@ inline bool postPeerAssoc(Sta &s)
     a.vhtCaps = s.phy.vhtCaps;
     for (uint32_t i = 0; i < s.phy.htRateCount && i < sizeof a.htRates; ++i) a.htRates[i] = s.phy.htRates[i];
     a.htRateCount = s.phy.htRateCount;
-    a.vht = s.phy.kind >= kPhyVht && s.choice.net.vhtCapSeen;
+    a.vht = (s.phy.peerFlags & kWmiPeerFlagVht) != 0;
     a.vhtRxMaxRate = s.phy.vhtRxMaxRate;
     a.vhtRxMcs = s.phy.vhtRxMcs;
     a.vhtTxMaxRate = s.phy.vhtTxMaxRate;
@@ -867,7 +867,7 @@ inline bool postVdevStart(Sta &s)
   v.centerFreq2 = s.phy.centerFreq2;
   v.heOps = s.phy.heOpParams;
   v.allowHt = s.phy.kind != kPhyLegacy;
-  v.allowVht = s.phy.kind >= kPhyVht && s.choice.net.vhtCapSeen;
+  v.allowVht = (s.phy.peerFlags & kWmiPeerFlagVht) != 0;
   v.allowHe = s.phy.kind == kPhyHe;
   v.ht40Above = s.phy.ht40Above;
   v.beaconIntervalTu = s.choice.net.beaconInterval ? s.choice.net.beaconInterval : 100;

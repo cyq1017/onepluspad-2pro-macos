@@ -185,6 +185,26 @@ void testScanParseAndChoice()
   // Without SERVICE_READY 11ax bit -> falls back to VHT80.
   const PhyChoice cNoSvc = phyChoose(ap160, kPhyHe, 2, true, 5180, &radio, false, &reg160, true);
   assert(cNoSvc.kind == kPhyVht);
+
+  // Embedded VHT Operation inside HE Operation (no standalone VHT Op or VHT Cap) still negotiates HE160/HE80 and clears why.
+  ScanEntry embOnly = ap160;
+  embOnly.vhtOpSeen = false;
+  embOnly.vhtCapSeen = false;
+  assert((embOnly.heOp.params & (1u << 14)) != 0);
+  const PhyChoice emb160 = phyChoose(embOnly, kPhyHe, 2, true, 5180, &radio, true, &reg160, true);
+  assert(emb160.kind == kPhyHe && emb160.phyMode == kWmiModeHe160 && emb160.bw80 && emb160.bw160);
+  assert(emb160.centerFreq == 5210 && emb160.centerFreq2 == 5250 && emb160.why && !emb160.why[0]);
+  assert(phyMetrics(emb160, embOnly).bandwidthMhz == 160);
+  const PhyChoice emb80 = phyChoose(embOnly, kPhyHe, 2, true, 5180, &radio, true, &reg160, false);
+  assert(emb80.kind == kPhyHe && emb80.phyMode == kWmiModeHe80 && emb80.bw80 && !emb80.bw160);
+  assert(emb80.centerFreq == 5210 && emb80.centerFreq2 == 0 && emb80.why && !emb80.why[0]);
+  assert(phyMetrics(emb80, embOnly).bandwidthMhz == 80);
+  // vhtCapSeen=true with vhtOpSeen=false and embedded VHT Op still selects HE160 with non-null empty why and zeroed VHT fields.
+  ScanEntry embWithCap = ap160;
+  embWithCap.vhtOpSeen = false;
+  const PhyChoice embCap160 = phyChoose(embWithCap, kPhyHe, 2, true, 5180, &radio, true, &reg160, true);
+  assert(embCap160.kind == kPhyHe && embCap160.phyMode == kWmiModeHe160 && embCap160.bw80 && embCap160.bw160);
+  assert(embCap160.why && !embCap160.why[0] && !(embCap160.peerFlags & kWmiPeerFlagVht) && embCap160.vhtCaps == 0);
 }
 
 void testAssocIeAndWmiBuilders()
