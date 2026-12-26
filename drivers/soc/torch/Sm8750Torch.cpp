@@ -198,7 +198,7 @@ void logOutcome(const char *what, const Torch::Outcome &o, unsigned askedMa)
     note("refused (%s): %s; nothing written%s", what, reasonName(o.reason), o.lit ? ", the torch stays as it was" : "");
     return;
   }
-  if (o.lit) {
+  if (o.lit && r.ok) {
     note("on: %u mA (4 x %u mA, itarget %u, clamp %u) for %s; %u writes, %u read back; status %02x %02x %02x rt %02x, enables %02x %02x",
          o.ma, o.ma / 4, itargetForMa(o.ma), clampForMa(kHardMaxMa), what, r.writes, r.readbacks, o.live.status1,
          o.live.status2, o.live.status3, o.live.rt, o.live.moduleEn, o.live.chanEn);
@@ -207,7 +207,7 @@ void logOutcome(const char *what, const Torch::Outcome &o, unsigned askedMa)
            o.ceilingMa < kHardMaxMa ? " after the module's over-temperature derating" : "");
     return;
   }
-  note("off (%s): %s; %u writes, %u read back%s", what, reasonName(o.reason), r.writes, r.readbacks, r.ok ? "" : "; A STEP FAILED");
+  note("%s (%s): %s; %u writes, %u read back%s", o.lit ? "unchanged" : "off", what, reasonName(o.reason), r.writes, r.readbacks, r.ok ? "" : "; A STEP FAILED");
   if (!r.ok && r.why)
     note("failed step: register %#04x wanted %02x read %02x: %s (refused %u)", r.failedReg, r.failedWant, r.failedGot, r.why, r.refused);
   if (o.cleanedUp) {

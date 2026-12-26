@@ -50,5 +50,45 @@ int main() {
     assert(warm.thrsh1Lowered==0);
     Fake v01; v01.hotAtLowest=kSts2Otst1; Torch older(v01.bus()); Survey s01; s01.revision=kRevisionV0p1; older.checkBootState(0,s01);
     assert(older.request(1,kOnMa,0).ma==1000 && v01.thrsh1Lowered==kOtst1MinV0p1);
+    // Thermal derating failure while already lit must report lit=true, keep ma and ceilingMa unchanged, and expose step failure.
+    struct ThermalFail {
+        Fake base;
+        bool failThrsh1 = false;
+        bool failRestore = false;
+        unsigned thrsh1Writes = 0;
+        static bool read(void *p, uint8_t r, uint8_t *v, unsigned n) {
+            auto &tf = *static_cast<ThermalFail *>(p);
+            if (tf.failThrsh1 && r == kRegThermThrsh1) return false;
+            return Fake::read(&tf.base, r, v, n);
+        }
+        static bool write(void *p, uint8_t r, uint8_t v) {
+            auto &tf = *static_cast<ThermalFail *>(p);
+            if (r == kRegThermThrsh1) {
+                ++tf.thrsh1Writes;
+                if (tf.failRestore && tf.thrsh1Writes >= 2) return false;
+            }
+            return Fake::write(&tf.base, r, v);
+        }
+        Bus bus() { return {this, read, write}; }
+    };
+    ThermalFail tf;
+    Torch stayedLit(tf.bus());
+    assert(stayedLit.request(1, 400, 0).lit && stayedLit.ma() == 400);
+    tf.failThrsh1 = true;
+    auto refused = stayedLit.request(2, 800, 0);
+    assert(refused.reason == Reason::writeFailed && !refused.steps.ok && refused.steps.failedReg == kRegThermThrsh1);
+    assert(!refused.cleanedUp && refused.lit && refused.ma == 400 && refused.ceilingMa == kHardMaxMa);
+    assert(tf.base.reg[kRegChanEn] == 0x0f && stayedLit.lit() && stayedLit.ma() == 400);
+    // Restore failure after lowering thresholds with OTST2 set must also preserve lit/ma and not overwrite ceilingMa.
+    tf.failThrsh1 = false;
+    tf.thrsh1Writes = 0;
+    tf.failRestore = true;
+    tf.base.hotAtLowest = kSts2Otst2;
+    tf.base.reg[kRegThermThrsh1] = 5;
+    tf.base.reg[kRegThermThrsh2] = 4;
+    auto restoreFailed = stayedLit.request(3, 800, 0);
+    assert(restoreFailed.reason == Reason::writeFailed && !restoreFailed.steps.ok && !restoreFailed.cleanedUp);
+    assert(restoreFailed.lit && restoreFailed.ma == 400);
+    assert(tf.base.reg[kRegChanEn] == 0x0f && stayedLit.lit() && stayedLit.ma() == 400);
     puts("four-channel torch: PASS");
 }

@@ -491,6 +491,8 @@ class Torch {
     if (!ctl_.thermalCeiling(revision_, o.ceilingMa, derate)) {
       o.steps = derate;
       o.reason = Reason::writeFailed;
+      o.lit = lit_;
+      o.ma = ma_;
       return o;
     }
     const uint8_t itarget = itargetForMa(clampMa(ma, o.ceilingMa));
