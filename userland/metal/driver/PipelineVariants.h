@@ -21,6 +21,8 @@ public:
         const std::optional<Pipeline> made = make();
         if (made) {
             std::lock_guard lock(_lock);
+            if (const auto known = std::ranges::find(_variants, wanted, &Variant::wanted); known != _variants.end())
+                return known->pipeline;
             _variants.push_back({wanted, *made});
         }
         return made;
