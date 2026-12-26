@@ -148,6 +148,10 @@ class Events:
         pass
 
 
+class RestoreReadOnlyError(RuntimeError):
+    """Restoring the internal disk to read-only after an out-of-transaction ESP write failed."""
+
+
 class TabletInstaller(main.Installer):
     def __init__(self, mode, layout=None, region=None, shell=None, fastboot=None, work=None, events=None,
                  assembly=None, board_toml=main.BOARD['TOML'], gop_toml=main.BOARD['GOP'], account=None,
@@ -166,6 +170,7 @@ class TabletInstaller(main.Installer):
         self.env_bytes = 0
         self.resumed = False
         self.esp_checked = False
+        self._in_run = False
         self.beside = None   # the system disk assembled beside the installed one: its layout and its place on the partition
         work = Path(work or tempfile.mkdtemp(prefix='erhai-installer-', dir='/run'))
         args = argparse.Namespace(
@@ -254,24 +259,32 @@ class TabletInstaller(main.Installer):
     @contextmanager
     def esp(self, write=False, table=None):
         """The ESP mounted at ESP_MOUNT for the duration."""
-        if write:
-            self.open_esp()
-        # BusyBox's mount falls back to read-only without a word, also with -o rw; not with -w.
-        self.channel.run(f'mkdir -p {ESP_MOUNT}; mount -t vfat {"-w" if write else "-o ro"} '
-                         f'{self.esp_device(table)} {ESP_MOUNT}')
-        root = self.path(ESP_MOUNT)
+        restore_ro = write and not self._in_run
         try:
             if write:
-                self.need_writable(root)
-                for lost in root.glob('FSCK*.REC'):   # what fsck.fat found of files without a name
-                    lost.unlink()
+                self.open_esp()
+            # BusyBox's mount falls back to read-only without a word, also with -o rw; not with -w.
+            self.channel.run(f'mkdir -p {ESP_MOUNT}; mount -t vfat {"-w" if write else "-o ro"} '
+                             f'{self.esp_device(table)} {ESP_MOUNT}')
+            root = self.path(ESP_MOUNT)
             try:
-                yield root
-            finally:
                 if write:
-                    self.need_writable(root)   # says why, where the write that failed only says that it did
+                    self.need_writable(root)
+                    for lost in root.glob('FSCK*.REC'):   # what fsck.fat found of files without a name
+                        lost.unlink()
+                try:
+                    yield root
+                finally:
+                    if write:
+                        self.need_writable(root)   # says why, where the write that failed only says that it did
+            finally:
+                self.channel.run(f'sync; umount {ESP_MOUNT}')
         finally:
-            self.channel.run(f'sync; umount {ESP_MOUNT}')
+            if restore_ro:
+                try:
+                    self.channel.run('blockdev --setro ' + CFG['disk'])
+                except Exception as error:
+                    raise RestoreReadOnlyError(str(error)) from error
 
     def mounted_esp(self, esp, write=False):
         if write:
@@ -920,8 +933,10 @@ class TabletInstaller(main.Installer):
 
     def run(self):
         self.connect()
+        self._in_run = True
         try:
             getattr(self, self.mode.replace('-', '_').replace('reinstall_macos', 'install'))()
         finally:
+            self._in_run = False
             # The installer's init keeps the disk read-only but while a transaction writes.
             self.channel.run('blockdev --setro ' + CFG['disk'])

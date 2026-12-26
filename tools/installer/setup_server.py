@@ -476,7 +476,7 @@ class Server(tablet.Events):
             self.mark()
             self.show_progress()
 
-    def flush_log(self):
+    def flush_log(self, propagate_ro=False):
         """Copy the log to the ESP once it holds the installer's directory. Returns its path there, None when it was not copied."""
         installer = getattr(self, 'installer', None)
         if installer is None or not installer.has_esp():
@@ -490,6 +490,10 @@ class Server(tablet.Events):
                     installer.put_bytes(root, tablet.LOG, self.log.text().encode())
                     self.esp_ready = True
                     return tablet.LOG
+        except tablet.RestoreReadOnlyError as error:
+            if propagate_ro:
+                raise
+            self.report(f'Could not restore read-only after copying the log: {error}')
         except Exception as error:
             self.report(f'Log not copied to the ESP: {error}')
         return None
@@ -521,7 +525,11 @@ class Server(tablet.Events):
             return
         self.progress.finish()
         self.show_progress()
-        self.flush_log()
+        try:
+            self.flush_log(propagate_ro=True)
+        except tablet.RestoreReadOnlyError as error:
+            self.fail(self.progress.steps[-1], error, flush=False)
+            return
         # The interface sends reboot when its countdown ends or the button is pressed; no countdown over a note to read.
         unmarked = self.installer.boot_unmarked
         self.send(dict(screen='done', mode=self.mode,
@@ -534,9 +542,9 @@ class Server(tablet.Events):
         active = [n for n in self.progress.steps if self.progress.state[n] == 'active']
         return active[-1] if active else self.progress.steps[0]
 
-    def fail(self, step, error):
+    def fail(self, step, error, flush=True):
         self.report('ERROR ' + ''.join(traceback.format_exception(error)))
-        log = self.flush_log()
+        log = self.flush_log() if flush else None
         detail = ' '.join(str(error).split())[:300] or type(error).__name__
         self.send(dict(screen='error', step=step, detail=detail, log=log))
 

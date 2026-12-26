@@ -1615,6 +1615,78 @@ class Protocol(unittest.TestCase):
         error = json.loads(sent[-1])
         self.assertEqual((error['screen'], error['detail']), ('error', 'could not restore read-only'))
 
+    def test_flush_log_restores_disk_read_only(self):
+        setrw = 'blockdev --setrw ' + CFG['disk']
+        setro = 'blockdev --setro ' + CFG['disk']
+        server, sent, t = self.confirm_install()
+        shell = server.options['shell']
+        assemble = t.assembly.assemble
+        failures = [RuntimeError('HTTP 404 for https://example.invalid/part')]
+
+        def flaky(**kwargs):
+            if failures:
+                raise failures.pop()
+            return assemble(**kwargs)
+
+        t.assembly.assemble = flaky
+        server.handle(dict(action='confirm'))
+        server.worker.join()
+        error = json.loads(sent[-1])
+        self.assertEqual(error['screen'], 'error')
+        self.assertEqual(error['log'], tablet.LOG)
+        self.assertEqual(shell.commands[-1], setro)
+        # Transaction restores read-only once, then post-run flush_log reopens and restores again.
+        self.assertEqual(shell.commands.count(setro), 2)
+        self.assertEqual(shell.commands[-2].startswith('sync; umount '), True)
+
+        before = len(shell.commands)
+        server.handle(dict(action='back'))
+        server.handle(dict(action='confirm'))
+        server.worker.join()
+        self.assertEqual(json.loads(sent[-1])['screen'], 'done')
+        recent = shell.commands[before:]
+        self.assertEqual(recent.count(setro), 2)
+        self.assertEqual(recent[-1], setro)
+        self.assertIn(setrw, recent[recent.index(setro) + 1:])
+
+        # Failure on post-run setro after a successful transaction must report error, not done.
+        server, sent, t = self.confirm_install()
+        shell = server.options['shell']
+        run = shell.run
+        setro_calls = []
+
+        def fail_second_setro(command, *args, **kwargs):
+            if command == setro:
+                setro_calls.append(command)
+                if len(setro_calls) == 2:
+                    raise RuntimeError('could not restore read-only')
+            return run(command, *args, **kwargs)
+
+        shell.run = fail_second_setro
+        server.handle(dict(action='confirm'))
+        server.worker.join()
+        messages = [json.loads(line) for line in sent]
+        self.assertFalse(any(msg['screen'] == 'done' for msg in messages))
+        self.assertEqual((messages[-1]['screen'], messages[-1]['detail']), ('error', 'could not restore read-only'))
+
+        # If open_esp fails after setrw outside run(), esp() still restores read-only.
+        installer = server.installer
+        installer.esp_checked = False
+        commands = []
+
+        def fail_fsck(command, *args, **kwargs):
+            commands.append(command)
+            if command.startswith('fsck.fat'):
+                raise RuntimeError('fsck failed')
+            return ''
+
+        installer.channel.run = fail_fsck
+        with self.assertRaisesRegex(RuntimeError, 'fsck failed'):
+            with installer.esp(write=True):
+                pass
+        self.assertEqual(commands[0], setrw)
+        self.assertEqual(commands[-1], setro)
+
     def test_an_error_shows_the_step_and_retry_carries_on(self):
         server, sent, t = self.confirm_install()
         shell, make, options = server.options['shell'], server.make, server.options
