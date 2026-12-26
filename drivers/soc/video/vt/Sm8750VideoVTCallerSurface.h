@@ -41,12 +41,14 @@ struct Caller {
   bool locked = false;
 };
 
-inline void lock(Caller &c, uint32_t options)
+inline bool lock(Caller &c, uint32_t options)
 {
-  if (!c.surface || c.locked) return;
-  deviceLockSurface(c.surface, options);
+  if (!c.surface) return false;
+  if (c.locked) return true;
+  if (deviceLockSurface(c.surface, options) != kIOReturnSuccess) return false;
   c.lockOptions = options;
   c.locked = true;
+  return true;
 }
 
 inline void unlock(Caller &c)

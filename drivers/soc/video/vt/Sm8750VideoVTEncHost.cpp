@@ -176,7 +176,7 @@ bool readSurfaceIntoRaw(EncHostSession *s, uint32_t id, uint8_t *rawDst, uint32_
     // The client submits a frame when its GPU work is scheduled, not when it is done.
     GpuFrame frame{{c.surface, nullptr}, UINT64_MAX, 0, 0, 0, 0};
     sm8750_gpu_frame_wait(&frame);
-    sm8750video::vtsurface::lock(c, sm8750video::vtsurface::kLockReadOnly);
+    if (sm8750video::vtsurface::lock(c, sm8750video::vtsurface::kLockReadOnly)) {
 #ifdef KERNEL
     struct PhysicalReadWindow {
       IOMemoryDescriptor *md;
@@ -231,6 +231,7 @@ bool readSurfaceIntoRaw(EncHostSession *s, uint32_t id, uint8_t *rawDst, uint32_
 #endif
     if (ok) surfFullRange = (v.format == cc("420f") || v.format == cc("xf20"));
     sm8750video::vtsurface::unlock(c);
+    }
     c.memory->complete();
   }
   if (!ok && s->surfaceDiagLogs < 4) {

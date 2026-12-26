@@ -19,6 +19,7 @@ std::vector<uint8_t> backing(8192 + 115200);
 uint64_t allocSize = 115200;
 task_t lastTask = nullptr;
 unsigned live = 0, locks = 0, unlocks = 0;
+IOReturn nextLockResult = kIOReturnSuccess;
 uint32_t lockOptions = ~0u, unlockOptions = ~0u;
 struct Object : OSObject {
   IOMemoryDescriptor memory;
@@ -42,7 +43,13 @@ uint64_t surfacePlaneHeight(const OSObject *, uint32_t p) { return 240 >> p; }
 uint64_t surfacePlaneOffset(const OSObject *, uint32_t p) { return p ? 76800 : 0; }
 uint64_t surfacePlaneBytesPerRow(const OSObject *, uint32_t) { return 320; }
 uint8_t surfacePlaneCompression(const OSObject *, uint32_t) { return 0; }
-IOReturn deviceLockSurface(OSObject *, uint32_t options) { ++locks; lockOptions = options; return kIOReturnSuccess; }
+IOReturn deviceLockSurface(OSObject *, uint32_t options) {
+  ++locks;
+  lockOptions = options;
+  const IOReturn rc = nextLockResult;
+  nextLockResult = kIOReturnSuccess;
+  return rc;
+}
 IOReturn deviceUnlockSurface(OSObject *, uint32_t options) { ++unlocks; unlockOptions = options; return kIOReturnSuccess; }
 } }
 
@@ -56,6 +63,7 @@ static void callerTest() {
   assert(!c.surface);
   assert(!resolve(ownerTask, 0, c));
   assert(!resolve(nullptr, 7, c));
+  assert(!lock(c, kLockWrite));
   assert(live == 0);
   assert(resolve(ownerTask, 7, c));
   assert(lastTask == ownerTask);
@@ -64,8 +72,8 @@ static void callerTest() {
   assert(c.offset == 8192);
   assert(c.layout.id == 7 && c.layout.size == 115200);
   assert(sm8750video::vtcontract::surface(c.layout));
-  lock(c, kLockWrite);
-  lock(c, kLockReadOnly);
+  assert(lock(c, kLockWrite));
+  assert(lock(c, kLockReadOnly));
   assert(locks == 1);
   assert(lockOptions == kLockWrite);
   release(c);
@@ -74,7 +82,7 @@ static void callerTest() {
   assert(!c.surface && !c.locked);
   assert(live == 0);
   assert(resolve(ownerTask, 7, c));
-  lock(c, kLockReadOnly);
+  assert(lock(c, kLockReadOnly));
   unlock(c);
   unlock(c);
   assert(locks == 2 && unlocks == 2);
@@ -82,6 +90,17 @@ static void callerTest() {
   release(c);
   assert(unlocks == 2);
   assert(live == 0);
+  // A failed device lock returns false and leaves c.locked false so unlock()/release() do not emit an unmatched unlock.
+  for (uint32_t opts : {kLockWrite, kLockReadOnly}) {
+    assert(resolve(ownerTask, 7, c));
+    nextLockResult = kIOReturnNotFound;
+    assert(!lock(c, opts));
+    assert(!c.locked);
+    unlock(c);
+    release(c);
+    assert(unlocks == 2 && live == 0);
+  }
+  assert(locks == 4);
   allocSize = backing.size();
   assert(!resolve(ownerTask, 7, c));
   assert(!c.surface && live == 0);
