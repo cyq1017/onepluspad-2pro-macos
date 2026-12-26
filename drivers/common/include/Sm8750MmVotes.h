@@ -228,11 +228,16 @@ static inline int sm8750_mm_votes_update(Sm8750MmVotes *v, uint32_t mask, const 
     }
     volatile uint32_t *w = v->words;
     uint32_t before[SM8750_MM_RESOURCES] = {0, 0, 0};
+    uint32_t beforeFloor[SM8750_MM_RESOURCES] = {0, 0, 0};
     for (unsigned r = 0; r < SM8750_MM_RESOURCES; ++r) {
         before[r] = sm8750_mm_load(&w[sm8750_mm_need_index(r, v->client)]);
-        if (mask & (1u << r)) sm8750_mm_store(&w[sm8750_mm_need_index(r, v->client)], need[r]);
-        if ((mask & (1u << r)) && r != SM8750_MM_MM1 && v->floor[r] > sm8750_mm_load(&w[SM8750_MM_FLOOR0 + r]))
-            sm8750_mm_store(&w[SM8750_MM_FLOOR0 + r], v->floor[r]);
+        if (mask & (1u << r)) {
+            sm8750_mm_store(&w[sm8750_mm_need_index(r, v->client)], need[r]);
+            if (r != SM8750_MM_MM1) {
+                beforeFloor[r] = sm8750_mm_load(&w[SM8750_MM_FLOOR0 + r]);
+                if (v->floor[r] > beforeFloor[r]) sm8750_mm_store(&w[SM8750_MM_FLOOR0 + r], v->floor[r]);
+            }
+        }
     }
     const uint32_t valid = sm8750_mm_load(&w[SM8750_MM_SENT_VALID]);
     for (unsigned r = 0; r < SM8750_MM_RESOURCES && !rc; ++r) {
@@ -283,9 +288,11 @@ static inline int sm8750_mm_votes_update(Sm8750MmVotes *v, uint32_t mask, const 
             v->transactions++;
         }
     }
-    if (rc) {   // the needs as they were: the words keep saying what DRV-2 was last told
-        for (unsigned r = 0; r < SM8750_MM_RESOURCES; ++r)
+    if (rc) {   // the needs and shared floors as they were: the words keep saying what DRV-2 was last told
+        for (unsigned r = 0; r < SM8750_MM_RESOURCES; ++r) {
             if (mask & (1u << r)) sm8750_mm_store(&w[sm8750_mm_need_index(r, v->client)], before[r]);
+            if ((mask & (1u << r)) && r != SM8750_MM_MM1) sm8750_mm_store(&w[SM8750_MM_FLOOR0 + r], beforeFloor[r]);
+        }
         sm8750_mm_store(&w[SM8750_MM_LAST_ERROR], (uint32_t)rc);
         v->failed++;
         v->error = rc;

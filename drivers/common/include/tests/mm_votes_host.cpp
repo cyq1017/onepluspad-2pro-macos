@@ -288,6 +288,29 @@ static void testFailures()
   const size_t n = d.log.size();
   CHECK(sm8750_mm_votes_rails(&video.v, 0x400, kVlvlLowSvs) == Sm8750MmNoLevel && d.log.size() == n);
   CHECK(words[sm8750_mm_need_index(SM8750_MM_MXC, SM8750_MM_VIDEO)] == 0);
+  // A failed update must also roll back shared SM8750_MM_FLOOR0 + r so other clients are not poisoned.
+  {
+    volatile uint32_t fw[SM8750_MM_WORDS] = {};
+    volatile uint32_t flock = 0;
+    Drv2 fd;
+    Client bad, good;
+    setup(bad, fd, fw, &flock, Sm8750MmTagVideo, SM8750_MM_VIDEO, 0x400);
+    setup(good, fd, fw, &flock, Sm8750MmTagCamera, SM8750_MM_CAMERA, kVlvlNomL1);
+    CHECK(sm8750_mm_votes_rails(&bad.v, kVlvlLowSvs, kVlvlLowSvs) == Sm8750MmNoLevel);
+    CHECK(fw[unsigned(SM8750_MM_FLOOR0) + unsigned(SM8750_MM_MXC)] == 0);
+    CHECK(fw[unsigned(SM8750_MM_FLOOR0) + unsigned(SM8750_MM_MMCX)] == 0);
+    CHECK(sm8750_mm_votes_rails(&good.v, kVlvlLowSvs, kVlvlLowSvs) == 0);
+    CHECK(fw[unsigned(SM8750_MM_FLOOR0) + unsigned(SM8750_MM_MMCX)] == kVlvlNomL1);
+    // A send failure must not leave a newly raised floor behind either.
+    volatile uint32_t sw[SM8750_MM_WORDS] = {};
+    volatile uint32_t slock = 0;
+    Drv2 sd;
+    Client c;
+    setup(c, sd, sw, &slock, Sm8750MmTagCamera, SM8750_MM_CAMERA, kVlvlNomL1);
+    sd.failNext = 1;
+    CHECK(sm8750_mm_votes_rails(&c.v, kVlvlLowSvs, kVlvlLowSvs) == Sm8750MmSend);
+    CHECK(sw[unsigned(SM8750_MM_FLOOR0) + unsigned(SM8750_MM_MMCX)] == 0);
+  }
   // A resource without a cmd-db address.
   video.noAddress[SM8750_MM_MM1] = true;
   CHECK(sm8750_mm_votes_bus(&video.v, 1) == Sm8750MmNoResource && d.log.size() == n);
