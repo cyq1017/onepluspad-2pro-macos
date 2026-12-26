@@ -246,20 +246,6 @@ inline bool isOwnedLinkDesc(const Dp &dp, const uint8_t *e)
          addrOf(e) == dp.linkBus + uint64_t(index) * kDpLinkDescBytes;
 }
 
-inline bool linkReturnFull(const Dp &dp)
-{
-  const CeRing &release = dp.linkReturn;
-  return (release.ours + 1) % release.entries == slotOf(release, load(release.theirs));
-}
-
-inline bool reoExcPending(const Dp &dp)
-{
-  if (!pending(dp.reoExc)) return false;
-  if (!linkReturnFull(dp)) return true;
-  const uint8_t *e = dp.reoExc.va + dp.reoExc.ours * dp.reoExc.words * 4;
-  return !isOwnedLinkDesc(dp, e);
-}
-
 inline bool isOwnedLinkAddr(const Dp &dp, const uint8_t *bufAddr)
 {
   if (!dp.linkVa || !bufAddr) return false;
@@ -306,6 +292,14 @@ inline void pushLinkReturn(CeRing &release, uint32_t lo, uint32_t hi)
   put32(cmd + 8, kDpRelSrcSw | (kDpRelBmActPutInIdle << kDpRelBmActShift) | (kDpRelDescTypeMsduLink << kDpRelDescTypeShift));
   for (uint32_t w = 3; w < release.words; ++w) put32(cmd + w * 4, 0);
   release.ours = (release.ours + 1) % release.entries;
+}
+
+inline bool reoExcPending(const Dp &dp)
+{
+  if (!pending(dp.reoExc)) return false;
+  const uint8_t *e = dp.reoExc.va + dp.reoExc.ours * dp.reoExc.words * 4;
+  const uint32_t need = isOwnedLinkDesc(dp, e) ? countOwnedLinkChain(dp, e) : 0u;
+  return need == 0 || linkReturnFree(dp) >= need;
 }
 
 inline bool errDstPending(const Dp &dp)
@@ -1034,16 +1028,15 @@ inline uint32_t poll(Dp &dp, const ChipIo &io, Deliver &deliver, DeliverEx &deli
     CeRing &release = dp.linkReturn;
     const uint32_t available = pending(r);
     const uint32_t budget = available < kDpRxBudget ? available : kDpRxBudget;
-    const uint32_t releaseTail = slotOf(release, load(release.theirs));
+    uint32_t releaseFree = linkReturnFree(dp);
     const uint32_t releaseStart = release.ours;
     bool moved = false;
     for (uint32_t i = 0; i < budget; ++i) {
       const uint8_t *e = r.va + r.ours * r.words * 4;
       const uint32_t info0 = get32(e + 28);
       const bool isLink = (info0 & kDpReoBufTypeLinkDesc) != 0;
-      const bool owned = isOwnedLinkDesc(dp, e);
-      const uint32_t nextRelease = (release.ours + 1) % release.entries;
-      if (owned && nextRelease == releaseTail) {
+      const uint32_t ownedChain = isOwnedLinkDesc(dp, e) ? countOwnedLinkChain(dp, e) : 0u;
+      if (ownedChain > releaseFree) {
         ++dp.st.excLinkReturnFull;
         break;
       }
@@ -1066,26 +1059,28 @@ inline uint32_t poll(Dp &dp, const ChipIo &io, Deliver &deliver, DeliverEx &deli
         takeBack(e);
         continue;
       }
-      if (!owned) {
+      if (!ownedChain) {
         ++dp.st.excLinkForeign;
         continue;
       }
-      ++dp.st.excLinks;
-      const uint32_t index = cookieOf(e);
-      const uint8_t *link = dp.linkVa + uint64_t(index) * kDpLinkDescBytes;
-      for (uint32_t m = 0; m < kDpMsdusPerLink; ++m) {
-        const uint8_t *info = link + kDpLinkMsduAt + m * kDpLinkMsduBytes;
-        if (!addrOf(info)) break;
-        takeBack(info);
+      uint32_t curLo = get32(e + 0), curHi = get32(e + 4);
+      for (uint32_t hop = 0; hop < ownedChain; ++hop) {
+        ++dp.st.excLinks;
+        const uint32_t index = curHi >> 12;
+        const uint8_t *link = dp.linkVa + uint64_t(index) * kDpLinkDescBytes;
+        const uint32_t nextLo = get32(link + kDpLinkNextAt + 0);
+        const uint32_t nextHi = get32(link + kDpLinkNextAt + 4);
+        for (uint32_t m = 0; m < kDpMsdusPerLink; ++m) {
+          const uint8_t *info = link + kDpLinkMsduAt + m * kDpLinkMsduBytes;
+          if (!addrOf(info)) continue;
+          takeBack(info);
+        }
+        pushLinkReturn(release, curLo, curHi);
+        --releaseFree;
+        ++dp.st.excLinksReturned;
+        curLo = nextLo;
+        curHi = nextHi;
       }
-      uint8_t *cmd = release.va + release.ours * release.words * 4;
-      put32(cmd + 0, get32(e + 0));
-      put32(cmd + 4, get32(e + 4));
-      put32(cmd + 8, kDpRelSrcSw | (kDpRelBmActPutInIdle << kDpRelBmActShift) |
-                         (kDpRelDescTypeMsduLink << kDpRelDescTypeShift));
-      for (uint32_t w = 3; w < release.words; ++w) put32(cmd + w * 4, 0);
-      release.ours = nextRelease;
-      ++dp.st.excLinksReturned;
     }
     if (release.ours != releaseStart) {
       // Complete DMA reads of dp.linkVa and stores to release.va before releasing ownership via UMAC MMIO

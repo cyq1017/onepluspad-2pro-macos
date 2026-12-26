@@ -456,6 +456,68 @@ int main()
     *dp.linkReturn.theirs = 0;
   }
 
+  // ---- REO2SW0 multi-link chain with sparse MSDU slots and multi-slot SW2WBM0 backpressure
+  {
+    const uint32_t idxA = 10, idxB = 11;
+    uint8_t *linkA = dp.linkVa + idxA * kDpLinkDescBytes;
+    uint8_t *linkB = dp.linkVa + idxB * kDpLinkDescBytes;
+    std::memset(linkA, 0, kDpLinkDescBytes);
+    std::memset(linkB, 0, kDpLinkDescBytes);
+    auto fillMsdu = [&](uint8_t *link, uint32_t slot, uint32_t cookie) {
+      uint8_t *info = link + kDpLinkMsduAt + slot * kDpLinkMsduBytes;
+      put32(info, uint32_t(rx.refillBus[cookie]));
+      put32(info + 4, (uint32_t(rx.refillBus[cookie] >> 32) & 0xffu) | kDpRbmSw1 << 8 | cookie << 12);
+    };
+    fillMsdu(linkA, 0, 40);
+    // slot 1 intentionally empty (zero address) to verify sparse-slot scanning continues to slot 2
+    fillMsdu(linkA, 2, 41);
+    const uint64_t busA = dp.linkBus + idxA * kDpLinkDescBytes;
+    const uint64_t busB = dp.linkBus + idxB * kDpLinkDescBytes;
+    put32(linkA + kDpLinkNextAt + 0, uint32_t(busB));
+    put32(linkA + kDpLinkNextAt + 4, (uint32_t(busB >> 32) & 0xffu) | kDpRbmIdleDescDev0 << 8 | idxB << 12);
+    fillMsdu(linkB, 0, 42);
+
+    uint8_t *e = dp.reoExc.va + dp.reoExc.ours * dp.reoExc.words * 4;
+    put32(e + 0, uint32_t(busA));
+    put32(e + 4, (uint32_t(busA >> 32) & 0xffu) | kDpRbmIdleDescDev0 << 8 | idxA << 12);
+    put32(e + 28, kDpReoBufTypeLinkDesc | 2u << kDpReoPushShift | 7u << kDpReoErrShift);
+
+    // Only 1 SW2WBM0 slot free for a 2-link chain: defer without spinning dpTrafficPending.
+    const uint32_t excOursBefore = dp.reoExc.ours;
+    const uint32_t excEntriesBefore = dp.st.excEntries;
+    const uint32_t excLinksBefore = dp.st.excLinks;
+    const uint32_t excRetBefore = dp.st.excLinksReturned;
+    const uint32_t excFullBefore = dp.st.excLinkReturnFull;
+    const uint32_t excBufBefore = dp.st.excBufRecycled;
+    const uint32_t postedBefore = rx.refillPosted;
+    dp.linkReturn.ours = dp.linkReturn.entries - 2;
+    *dp.linkReturn.theirs = 0;
+    const uint32_t retStart = dp.linkReturn.ours;
+    *dp.reoExc.theirs = ((excOursBefore + 1) % dp.reoExc.entries) * dp.reoExc.words;
+    CHECK(!dpTrafficPending(dp) && dpWaitsForRoom(dp));
+    CHECK(dpPoll(dp, io, deliver) == 0);
+    CHECK(dp.reoExc.ours == excOursBefore && dp.st.excEntries == excEntriesBefore);
+    CHECK(dp.st.excLinkReturnFull == excFullBefore + 1 && dp.st.excLinksReturned == excRetBefore);
+    CHECK(dp.st.excBufRecycled == excBufBefore && rx.refillPosted == postedBefore);
+
+    // Advance WBM tail so 2 slots are free: both descriptors and all 3 RX buffers drain cleanly.
+    *dp.linkReturn.theirs = dp.linkReturn.words;
+    CHECK(dpTrafficPending(dp));
+    CHECK(dpPoll(dp, io, deliver) == 1);
+    CHECK(!dpTrafficPending(dp) && !dpWaitsForRoom(dp));
+    CHECK(dp.reoExc.ours == (excOursBefore + 1) % dp.reoExc.entries);
+    CHECK(dp.st.excEntries == excEntriesBefore + 1);
+    CHECK(dp.st.excLinks == excLinksBefore + 2 && dp.st.excLinksReturned == excRetBefore + 2);
+    CHECK(dp.st.excBufRecycled == excBufBefore + 3 && rx.refillPosted == postedBefore + 3);
+    const uint8_t *cmdA = dp.linkReturn.va + retStart * dp.linkReturn.words * 4;
+    const uint8_t *cmdB = dp.linkReturn.va + ((retStart + 1) % dp.linkReturn.entries) * dp.linkReturn.words * 4;
+    CHECK(get32(cmdA + 0) == uint32_t(busA));
+    CHECK(get32(cmdA + 4) == ((uint32_t(busA >> 32) & 0xffu) | kDpRbmIdleDescDev0 << 8 | idxA << 12));
+    CHECK(get32(cmdB + 0) == uint32_t(busB));
+    CHECK(get32(cmdB + 4) == ((uint32_t(busB >> 32) & 0xffu) | kDpRbmIdleDescDev0 << 8 | idxB << 12));
+    *dp.linkReturn.theirs = 0;
+  }
+
   // ---- the peer map's search entry (the second and third forms) and the first form's none
   {
     HttRx h;
