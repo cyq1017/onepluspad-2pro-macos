@@ -375,6 +375,7 @@ struct Firmware {
   uint32_t lastFileId = 0;
   uint8_t boardType = 0xff;            // the kind the board file's segments carried
   bool wrongTransaction = false, earlyMemReady = false, earlyMemRequest = false, earlyFwReady = false;
+  bool bigRegionFirst = true, earlyRetryMemRequest = false;
   uint32_t bigRegion = 0;              // a first memory request with one region this big
   uint32_t hostNode = 0, hostPort = 0;
   // Its router's flow control, the protocol's sending side as net/qrtr has it (and as the WLAN firmware showed on the tablet: ten
@@ -510,8 +511,8 @@ struct Firmware {
   void firstMemoryRequest()
   {
     if (bigRegion) {
-      const uint32_t sizes[2] = {bigRegion, 64 * 1024};
-      const uint32_t types[2] = {kMemHostDdr, kMemCaldb};
+      const uint32_t sizes[2] = {bigRegionFirst ? bigRegion : 64 * 1024, bigRegionFirst ? 64 * 1024 : bigRegion};
+      const uint32_t types[2] = {bigRegionFirst ? kMemHostDdr : kMemCaldb, bigRegionFirst ? kMemCaldb : kMemHostDdr};
       requestMemory(sizes, types, 2);
       return;
     }
@@ -584,11 +585,16 @@ struct Firmware {
       const uint32_t count = uint32_t(qmiTake(r, 1));
       if (!count) {
         ++respondEmpty;
-        respond(m.transaction, m.message, 1, 0);   // the firmware refuses the empty form and asks again, smaller
         const uint32_t sizes[2] = {kWlfwChunkLimit, 64 * 1024};
         const uint32_t types[2] = {kMemHostDdr, kMemCaldb};
         bigRegion = 0;
-        requestMemory(sizes, types, 2);
+        if (earlyRetryMemRequest) {
+          requestMemory(sizes, types, 2);
+          respond(m.transaction, m.message, 1, 0);
+        } else {
+          respond(m.transaction, m.message, 1, 0);   // the firmware refuses the empty form and asks again, smaller
+          requestMemory(sizes, types, 2);
+        }
         return;
       }
       regionAddresses.clear();
@@ -1616,13 +1622,50 @@ static void testClientFaults()
     CHECK(h->client.error == kWlfwErrFile);
     delete h;
   }
-  {   // a region larger than the window: the empty form, then the smaller request answered
+  {   // a region larger than the window: the empty form, then the smaller request answered (0 bump-arena leak either order,
+      // and retry indication arriving before the empty response's refusal still completes cleanly)
+    for (unsigned mode = 0; mode < 3; ++mode) {
+      Host *h = linked();
+      h->firmware.bigRegion = 32u << 20;   // more than the window the test gives
+      h->firmware.bigRegionFirst = mode != 1;
+      h->firmware.earlyRetryMemRequest = mode == 2;
+      const uint32_t usedBefore = h->arena.used;
+      CHECK(wlfwStart(h->client, ioOf(*h), 0, 0));
+      if (mode != 2) {
+        for (unsigned i = 0; i < 64 && !h->client.memDelayed; ++i) h->turn();
+        CHECK(h->client.memDelayed && h->client.regionGiven == 0);
+        if (mode == 0) CHECK(h->arena.used == usedBefore);
+      }
+      CHECK(h->run(128) == kWlfwStepDone);
+      CHECK(h->client.error == kWlfwErrNone);
+      CHECK(h->firmware.respondEmpty == 1 && h->firmware.memRequests == 2 && h->client.memRequests == 2);
+      CHECK(!h->client.memDelayed && h->client.regionCount == 2);
+      delete h;
+    }
+  }
+  {   // a malformed TLV entry after a valid wanted region must fail with zero bump-arena allocation and cleared counts
     Host *h = linked();
-    h->firmware.bigRegion = 32u << 20;   // more than the window the test gives
     CHECK(wlfwStart(h->client, ioOf(*h), 0, 0));
-    CHECK(h->run(128) == kWlfwStepDone);
-    CHECK(h->firmware.respondEmpty == 1 && h->firmware.memRequests == 2 && h->client.memRequests == 2);
-    CHECK(!h->client.memDelayed && h->client.regionCount == 2);
+    for (unsigned i = 0; i < 64 && h->client.step != kWlfwStepHostCap; ++i) h->turn();
+    CHECK(h->client.step == kWlfwStepHostCap);
+    const uint32_t usedBefore = h->arena.used;
+    uint8_t buffer[256] = {};
+    QmiWriter w;
+    qmiBegin(w, buffer, sizeof buffer, kQmiIndication, 0, kWlfwRequestMemInd);
+    qmiTlvBegin(w, 0x01);
+    qmiLe(w, 2, 1);                  // two regions
+    qmiLe(w, 64 * 1024, 4);          // entry 0: valid wanted 64 KiB region
+    qmiLe(w, kMemCaldb, 4);
+    qmiLe(w, 0, 1);
+    qmiLe(w, 64 * 1024, 4);          // entry 1: invalid config count (> kWlfwMaxMemCfg)
+    qmiLe(w, kMemHostDdr, 4);
+    qmiLe(w, kWlfwMaxMemCfg + 1, 1);
+    qmiTlvEnd(w);
+    const uint32_t len = qmiEnd(w);
+    CHECK(len != 0);
+    CHECK(wlfwReceive(h->client, buffer, len) == kWlfwStepStopped);
+    CHECK(h->client.error == kWlfwErrMessage);
+    CHECK(h->arena.used == usedBefore && h->client.regionCount == 0 && h->client.regionBytes == 0 && h->client.regionGiven == 0);
     delete h;
   }
   {   // a region this driver must answer, smaller than the service's chunk limit (so there is no "ask again" fallback) and no

@@ -213,7 +213,7 @@ struct WlfwClient {
   // the memory the firmware asked for
   WlfwMemRegion regions[kWlfwMaxMemSegments];
   uint32_t regionCount = 0, regionBytes = 0, regionGiven = 0, memRequests = 0;
-  bool memDelayed = false;
+  bool memDelayed = false, respondMemDelayed = false;
   // The firmware does not have to wait for our answer before it speaks: an indication may arrive while the response of the step
   // before it is still outstanding. Each of the three is remembered, and the step that waits for it then finds it already there.
   bool pendingMemRequest = false, pendingMemReady = false, pendingFwReady = false;
@@ -490,6 +490,7 @@ inline bool wlfwEnter(WlfwClient &c, int step)
     });
   case kWlfwStepRespondMem:
     c.pendingMemRequest = false;
+    c.respondMemDelayed = c.memDelayed;
     return request(c, kWlfwRespondMem, [&c](QmiWriter &w) { wlfwBuildRespondMem(w, c); });
   case kWlfwStepChipCap:
     return request(c, kWlfwCap, [](QmiWriter &) {});
@@ -613,27 +614,43 @@ inline bool readMemRequest(WlfwClient &c, const QmiMessage &m)
     region.size = uint32_t(qmiTake(r, 4));
     region.type = uint32_t(qmiTake(r, 4));
     const uint32_t configs = uint32_t(qmiTake(r, 1));
-    if (r.bad || configs > kWlfwMaxMemCfg) return fail(c, kWlfwErrMessage), false;
+    if (r.bad || configs > kWlfwMaxMemCfg) {
+      c.regionBytes = 0;
+      return fail(c, kWlfwErrMessage), false;
+    }
     for (uint32_t k = 0; k < configs; ++k) {   // the firmware's own view of the region: read past, nothing of it is ours
       (void)qmiTake(r, 8);
       (void)qmiTake(r, 4);
       (void)qmiTake(r, 1);
     }
-    if (r.bad) return fail(c, kWlfwErrMessage), false;
-    c.regionBytes += region.size;
-    if (region.size && wlfwMemWanted(region.type)) {
-      region.address = c.io.memory(c.io.ctx, region.size, &region.va);
-      if (!region.address) {
-        if (region.size > kWlfwChunkLimit) {
-          c.memDelayed = true;   // too big for the window: ask the firmware to come back with smaller pieces
-        } else {
-          return fail(c, kWlfwErrMemory), false;
-        }
-      } else {
-        c.regionGiven += region.size;
-      }
+    if (r.bad) {
+      c.regionBytes = 0;
+      return fail(c, kWlfwErrMessage), false;
     }
-    c.regions[c.regionCount++] = region;
+    c.regionBytes = region.size > UINT32_MAX - c.regionBytes ? UINT32_MAX : c.regionBytes + region.size;
+    c.regions[i] = region;
+  }
+  c.regionCount = count;
+  // Parse and validate every TLV (with saturating regionBytes) before allocating so a malformed TLV never leaks bump-arena bytes.
+  // Allocate in original wire order to preserve bump-arena alignment packing. Note: WlfwIo::memory is a non-freeable bump allocator,
+  // so an oversized (> kWlfwChunkLimit) rejection after an earlier small region clears the reply fields while the arena resets on teardown.
+  for (uint32_t i = 0; i < count; ++i) {
+    WlfwMemRegion &region = c.regions[i];
+    if (!region.size || !wlfwMemWanted(region.type)) continue;
+    region.address = c.io.memory(c.io.ctx, region.size, &region.va);
+    if (!region.address) {
+      if (region.size > kWlfwChunkLimit) {
+        c.memDelayed = true;   // too big for the window: ask the firmware to come back with smaller pieces
+        c.regionGiven = 0;
+        for (uint32_t j = 0; j < count; ++j) {
+          c.regions[j].address = 0;
+          c.regions[j].va = nullptr;
+        }
+        return true;
+      }
+      return fail(c, kWlfwErrMemory), false;
+    }
+    c.regionGiven += region.size;
   }
   return true;
 }
@@ -740,11 +757,13 @@ inline int wlfwReceive(WlfwClient &c, const uint8_t *data, uint32_t length)
   case kWlfwStepRespondMem:
     if (!resultOk(c, m)) {
       // The empty form is refused on purpose: the firmware comes back with smaller regions.
-      if (!c.memDelayed) return fail(c, kWlfwErrResult), c.step;
-      c.memDelayed = false;
+      if (!c.respondMemDelayed) return fail(c, kWlfwErrResult), c.step;
+      c.respondMemDelayed = false;
+      if (!c.pendingMemRequest) c.memDelayed = false;
       wlfwEnter(c, kWlfwStepMemRequest);
       return c.step;
     }
+    c.respondMemDelayed = false;
     wlfwEnter(c, kWlfwStepMemReady);
     return c.step;
   case kWlfwStepChipCap:
