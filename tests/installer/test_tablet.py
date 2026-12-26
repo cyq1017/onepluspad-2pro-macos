@@ -1380,7 +1380,7 @@ class Protocol(unittest.TestCase):
         net.write_text('#!/bin/sh\ncase "$1" in\n'
                        'scan) echo \'{"ssid":"home","signal":3,"secure":true}\';;\n'
                        'status) echo \'{"state":"DISCONNECTED","ssid":"","ip":""}\';;\n'
-                       'connect) [ "$3" = right ] || { echo auth; exit 1; };;\nesac\n')
+                       'connect) [ "$4" = right ] || { echo auth; exit 1; };;\nesac\n')
         net.chmod(0o755)
         sent = []
         runs = iter(range(100))

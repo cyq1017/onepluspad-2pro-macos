@@ -375,7 +375,7 @@ class Server(tablet.Events):
         self.use_proxy(f'http://{proxy[1]}:{int(proxy[2])}' if typed else None)
         self.send(self.wifi(connecting=ssid))
         try:
-            self.erhai_net('connect', ssid, psk)
+            self.erhai_net('connect', '--', ssid, psk)
         except RuntimeError as error:
             reason = str(error).split()[0] if str(error).split() else 'timeout'
             self.send(self.wifi(error=reason if reason in ('auth', 'dhcp', 'dns', 'timeout') else 'timeout'))
