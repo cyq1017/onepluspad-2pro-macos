@@ -166,5 +166,34 @@ int main()
           }
     assert(widest <= kLineMax);
   }
+  {   // A delayed tick sampled before a loan restarted (now < beginMs) must not underflow to 255.
+    memset(gSdam, 0, sizeof gSdam);
+    Writer<Store> w;
+    assert(!w.shouldTick(1000));
+    w.begin(1000, 1, 0x10);
+    w.end();
+    assert(!w.shouldTick(1500));
+    const unsigned writesAfterEnd = gWrites;
+    w.tick(1500);
+    assert(gWrites == writesAfterEnd);
+    w.begin(5001, 1, 0x20);
+    const unsigned writesBefore = gWrites;
+    w.tick(5000);
+    assert(gWrites == writesBefore && gSdam[1] == 0);
+    w.tick(5001);
+    assert(gWrites == writesBefore + 1 && gSdam[1] == 0);
+    assert(!w.shouldTick(5000));
+    assert(w.shouldTick(5001));
+    assert(w.shouldTick(5001 + 25499));
+    assert(!w.shouldTick(5001 + 25500));
+    w.mark(kHalted);
+    assert(w.shouldTick(5001));
+    w.mark(kPanicked);
+    assert(w.shouldTick(5001));
+    w.advance(kDevice, 5200);
+    assert(!w.shouldTick(5200));
+    w.advance(kReturn, 5300);
+    assert(!w.shouldTick(5300));
+  }
   return 0;
 }

@@ -502,7 +502,7 @@ void traceTick(thread_call_param_t, thread_call_param_t)
 {
   const uint64_t now = nowMs();
   gTrace.tick(now);
-  if (gTrace.running() && (gTrace.step & trace::kStepMask) < trace::kDevice && now - gTrace.beginMs < 25500) traceArm();
+  if (gTrace.shouldTick(now)) traceArm();
 }
 void traceBegin(int vbus)
 {

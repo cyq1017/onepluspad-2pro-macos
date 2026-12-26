@@ -73,7 +73,7 @@ template <class Write> struct Writer {
   void begin(uint64_t now, int vbus, uint8_t ponPos)
   {
     if (loans < 255) ++loans;
-    beginMs = now;
+    __atomic_store_n(&beginMs, now, __ATOMIC_RELEASE);
     for (uint32_t &t : reachedMs) t = kNotReached;
     write(2, ponPos);
     write(3, flags(vbus, loans));
@@ -93,10 +93,19 @@ template <class Write> struct Writer {
     write(2, 0);
     write(3, 0);
   }
+  uint64_t started() const { return __atomic_load_n(&beginMs, __ATOMIC_ACQUIRE); }
   bool running() const { return (__atomic_load_n(&step, __ATOMIC_ACQUIRE) & kStepMask) != kIdle; }
+  bool shouldTick(uint64_t now) const
+  {
+    const uint8_t s = __atomic_load_n(&step, __ATOMIC_ACQUIRE) & kStepMask;
+    const uint64_t b = started();
+    return s != kIdle && s < kDevice && now >= b && now - b < 25500;
+  }
   void tick(uint64_t now)
   {
-    if (running()) write(1, tenths(now - beginMs));
+    if (!running()) return;
+    const uint64_t b = started();
+    if (now >= b) write(1, tenths(now - b));
   }
   // An orderly halt or restart, or a panic, while a loan is outstanding: once.
   void mark(uint8_t bit)
@@ -110,12 +119,13 @@ template <class Write> struct Writer {
  private:
   void store(uint8_t s, uint64_t now)
   {
+    const uint64_t dt = s == kIdle ? 0 : now - started();
     if (s != kIdle && s <= kReturn && reachedMs[s] == kNotReached)
-      reachedMs[s] = now - beginMs > 0xfffffffeu ? 0xfffffffeu : uint32_t(now - beginMs);
+      reachedMs[s] = dt > 0xfffffffeu ? 0xfffffffeu : uint32_t(dt);
     const uint8_t v = s == kIdle ? 0 : uint8_t(s | (__atomic_load_n(&step, __ATOMIC_ACQUIRE) & ~kStepMask));
     __atomic_store_n(&step, v, __ATOMIC_RELEASE);
     write(0, v);
-    write(1, s == kIdle ? 0 : tenths(now - beginMs));
+    write(1, s == kIdle ? 0 : tenths(dt));
   }
 };
 
