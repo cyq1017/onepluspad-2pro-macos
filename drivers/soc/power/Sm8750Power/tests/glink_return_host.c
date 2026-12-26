@@ -139,6 +139,48 @@ static void close_reopen(void)
     CHECK(deliveries==before+2 && take(&f,QCOM_GLINK_RX_DONE_W_REUSE,1)==1);
     qcom_glink_poll(&f.g);CHECK(deliveries==before+2 && take(&f,QCOM_GLINK_RX_DONE_W_REUSE,1)==0);
 }
+static void close_partial_room(void)
+{
+    /* With only 8 bytes of TX room, CLOSE for an open channel must wait for both CLOSE_ACK and CLOSE
+     * across repeated polls instead of spamming CLOSE_ACK and stalling RX. */
+    Fixture f;QcomGlinkChannel *c=setup(&f,1,1);
+    const uint32_t saved_rt=f.rt;
+    f.th=sizeof f.tx-24;f.tt=8;   /* 32 raw bytes - 24 reserved = 8 bytes tx_avail; next writes wrap */
+    CHECK(qcom_glink_tx_avail(&f.g.tx)==8);
+    remote(&f,QCOM_GLINK_CLOSE,7,0,NULL,0);
+    qcom_glink_poll(&f.g);
+    CHECK(c->remote_open && c->open_sent==1 && f.rt==saved_rt);
+    CHECK(f.th==sizeof f.tx-16 && f.tx[sizeof f.tx-24]==QCOM_GLINK_READ_NOTIF);
+    CHECK(f.g.retry_pending && f.g.tx_blocked==1);
+    /* Remote frees 8 bytes (back to 8 bytes tx_avail): still blocked, no CLOSE_ACK spam. */
+    f.tt=16;
+    CHECK(qcom_glink_tx_avail(&f.g.tx)==8);
+    qcom_glink_poll(&f.g);
+    CHECK(c->remote_open && c->open_sent==1 && f.rt==saved_rt);
+    CHECK(f.th==sizeof f.tx-8 && f.tx[sizeof f.tx-16]==QCOM_GLINK_READ_NOTIF);
+    CHECK(f.g.retry_pending && f.g.tx_blocked==2);
+    /* Remote frees 16 more bytes (16 bytes tx_avail): CLOSE_ACK then CLOSE wrap across ring end once. */
+    f.tt=32;
+    CHECK(qcom_glink_tx_avail(&f.g.tx)==16);
+    qcom_glink_poll(&f.g);
+    CHECK(f.th==8 && !c->remote_open && !c->up && f.rt==f.rh);
+    const uint16_t cmd0=(uint16_t)(f.tx[sizeof f.tx-8]|f.tx[sizeof f.tx-7]<<8);
+    const uint16_t p1_0=(uint16_t)(f.tx[sizeof f.tx-6]|f.tx[sizeof f.tx-5]<<8);
+    const uint16_t cmd1=(uint16_t)(f.tx[0]|f.tx[1]<<8), p1_1=(uint16_t)(f.tx[2]|f.tx[3]<<8);
+    CHECK(cmd0==QCOM_GLINK_CLOSE_ACK && p1_0==7);
+    CHECK(cmd1==QCOM_GLINK_CLOSE && p1_1==c->lcid);
+    qcom_glink_poll(&f.g);
+    CHECK(!f.g.retry_pending && f.th==8);
+    /* A pending open withdrawal (no channel, only CLOSE_ACK owed) still completes with 8 bytes tx_avail. */
+    f.g.pending[0].used=1;f.g.pending[0].rcid=99;
+    f.th=8;f.tt=40;
+    CHECK(qcom_glink_tx_avail(&f.g.tx)==8);
+    remote(&f,QCOM_GLINK_CLOSE,99,0,NULL,0);
+    qcom_glink_poll(&f.g);
+    CHECK(f.th==16 && f.rt==f.rh && !f.g.pending[0].used && !f.g.retry_pending);
+    CHECK((uint16_t)(f.tx[8]|f.tx[9]<<8)==QCOM_GLINK_CLOSE_ACK);
+    CHECK((uint16_t)(f.tx[10]|f.tx[11]<<8)==99);
+}
 static void shared_channel_returns(void)
 {
     Fixture f;QcomGlinkChannel *channels[3];channels[0]=setup(&f,1,1);
@@ -307,6 +349,7 @@ int main(void)
     intent_grant();
     multiple_returns();
     close_reopen();
+    close_partial_room();
     shared_channel_returns();
     pmic_channel_returns(0);pmic_channel_returns(1);
     intent_counts();dynamic_pressure(0);dynamic_pressure(16);

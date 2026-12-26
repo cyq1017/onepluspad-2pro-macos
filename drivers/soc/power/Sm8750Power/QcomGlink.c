@@ -450,18 +450,27 @@ static int receive_one(QcomGlink *g)
     case QCOM_GLINK_OPEN_ACK:
         if ((c = by_lcid(g, param1)) && c->open_sent == 1) c->open_acked = 1;
         break;
-    case QCOM_GLINK_CLOSE:
+    case QCOM_GLINK_CLOSE: {
+        QcomGlinkChannel *closing = by_rcid(g, param1);
+        const uint32_t need = (closing && closing->open_sent == 1) ? 16u : 8u;
+        if (qcom_glink_tx_avail(&g->tx) < need) {
+            g->tx_blocked++;
+            g->retry_pending = 1;
+            notify_read(g);
+            return 0;
+        }
         if (command(g, QCOM_GLINK_CLOSE_ACK, param1, 0)) return 0;
-        if ((c = by_rcid(g, param1))) {
-            const int was = c->up;
-            if (c->open_sent == 1 && command(g, QCOM_GLINK_CLOSE, c->lcid, 0)) return 0;
-            reset_channel(g, c);
-            if (was && c->client.state) c->client.state(c->context, c, 0);
+        if (closing) {
+            const int was = closing->up;
+            if (closing->open_sent == 1 && command(g, QCOM_GLINK_CLOSE, closing->lcid, 0)) return 0;
+            reset_channel(g, closing);
+            if (was && closing->client.state) closing->client.state(closing->context, closing, 0);
         } else {
             for (unsigned k = 0; k < QCOM_GLINK_MAX_PENDING_OPENS; ++k)   /* a pending open withdrawn */
                 if (g->pending[k].used && g->pending[k].rcid == param1) g->pending[k].used = 0;
         }
         break;
+    }
     case QCOM_GLINK_CLOSE_ACK:
         break;
     case QCOM_GLINK_INTENT: {
