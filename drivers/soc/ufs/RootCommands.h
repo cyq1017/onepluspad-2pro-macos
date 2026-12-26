@@ -560,8 +560,9 @@ static unsigned hostBuildPrds (const void *buffer, uint64_t bytes, UfsPrd *prd)
 
 // Read `blocks` 4096-byte blocks of LUN `lun` starting at `lba` into dst: one command of up to kXferMax straight into dst when it
 // qualifies for zero copy, else commands of up to kDataMax through the slot's data area.
-static IOReturn hostRead4k (uint8_t lun, uint64_t lba, uint32_t blocks, void *dst)
+static IOReturn hostRead4k (uint8_t lun, uint64_t lba, uint32_t blocks, void *dst, bool *liveOut = nullptr)
 {
+  if (liveOut) *liveOut = false;
   if (!gHost.ready || !dst || !ufsRangeFitsRead10 (lba, blocks)) {
     return kIOReturnBadArgument;
   }
@@ -569,7 +570,9 @@ static IOReturn hostRead4k (uint8_t lun, uint64_t lba, uint32_t blocks, void *ds
     const uint32_t step = kXferMax / 4096;
     for (uint32_t done = 0; done < blocks; done += step) {
       const uint32_t chunk = blocks - done > step ? step : blocks - done;
-      IOReturn status = hostRead4k (lun, lba + done, chunk, static_cast<uint8_t *> (dst) + uint64_t (done) * 4096);
+      bool chunkLive = false;
+      IOReturn status = hostRead4k (lun, lba + done, chunk, static_cast<uint8_t *> (dst) + uint64_t (done) * 4096, &chunkLive);
+      if (chunkLive && liveOut) *liveOut = true;
       if (status != kIOReturnSuccess) return status;
     }
     return kIOReturnSuccess;
@@ -583,7 +586,9 @@ static IOReturn hostRead4k (uint8_t lun, uint64_t lba, uint32_t blocks, void *ds
     const uint32_t step = kDataMax / 4096;
     for (uint32_t done = 0; done < blocks; done += step) {
       const uint32_t chunk = blocks - done > step ? step : blocks - done;
-      IOReturn status = hostRead4k (lun, lba + done, chunk, static_cast<uint8_t *> (dst) + uint64_t (done) * 4096);
+      bool chunkLive = false;
+      IOReturn status = hostRead4k (lun, lba + done, chunk, static_cast<uint8_t *> (dst) + uint64_t (done) * 4096, &chunkLive);
+      if (chunkLive && liveOut) *liveOut = true;
       if (status != kIOReturnSuccess) return status;
     }
     return kIOReturnSuccess;
@@ -599,6 +604,7 @@ static IOReturn hostRead4k (uint8_t lun, uint64_t lba, uint32_t blocks, void *ds
     status = hostScsiDir (slot, lun, cdb, 10, 2, blocks * 4096U, kUfsScsiTimeoutUs, &scsi, prds ? prd : nullptr, prds, &live);
     if (!hostRetry (status, scsi, live, &errors, t0)) break;
   }
+  if (live && prds && liveOut) *liveOut = true;
   if (status == kIOReturnSuccess && !prds) {
     memcpy (dst, slot.data, blocks * 4096U);
   }
@@ -685,8 +691,9 @@ static IOReturn hostReadSegments (uint8_t lun, uint64_t lba, uint32_t blocks, Se
 
 // ---- Persistent store and log windows ------------------------------------------------------------------------------
 // WRITE(10) of `blocks` 4096-byte blocks from src to lba on LUN 0; the range must lie inside one open window.
-static IOReturn hostWrite4k (uint8_t lun, uint64_t lba, uint32_t blocks, const void *src, bool fua = true)
+static IOReturn hostWrite4k (uint8_t lun, uint64_t lba, uint32_t blocks, const void *src, bool fua = true, bool *liveOut = nullptr)
 {
+  if (liveOut) *liveOut = false;
 #if !NATIVE_UFS_DATA_WRITES
   (void) lun; (void) lba; (void) blocks; (void) src; (void) fua;
   return kIOReturnNotWritable;
@@ -703,7 +710,9 @@ static IOReturn hostWrite4k (uint8_t lun, uint64_t lba, uint32_t blocks, const v
     hostSlotGive (slot, pooled);
     for (uint32_t done = 0; done < blocks; done += kDataMax / 4096) {
       const uint32_t chunk = blocks - done > kDataMax / 4096 ? kDataMax / 4096 : blocks - done;
-      IOReturn status = hostWrite4k (lun, lba + done, chunk, static_cast<const uint8_t *> (src) + uint64_t (done) * 4096, fua);
+      bool chunkLive = false;
+      IOReturn status = hostWrite4k (lun, lba + done, chunk, static_cast<const uint8_t *> (src) + uint64_t (done) * 4096, fua, &chunkLive);
+      if (chunkLive && liveOut) *liveOut = true;
       if (status != kIOReturnSuccess) return status;
     }
     return kIOReturnSuccess;
@@ -720,6 +729,7 @@ static IOReturn hostWrite4k (uint8_t lun, uint64_t lba, uint32_t blocks, const v
     status = hostScsiDir (slot, 0, cdb, 10, 1, blocks * 4096U, kUfsScsiTimeoutUs, &scsi, prds ? prd : nullptr, prds, &live);
     if (!hostRetry (status, scsi, live, &errors, t0)) break;
   }
+  if (live && prds && liveOut) *liveOut = true;
   hostSlotGive (slot, pooled);
   return status;
 #endif
@@ -851,9 +861,10 @@ static IOReturn hostStoreSubmitAsync (bool write, bool fua, uint64_t lba, uint32
   const uint32_t dataBytes = blocks * 4096U;
   if (!hostInterruptMode ()) {
     const uint64_t t0 = mach_absolute_time ();
-    IOReturn status = write ? hostWrite4k (0, lba, blocks, buf, fua) : hostRead4k (0, lba, blocks, buf);
+    bool live = false;
+    IOReturn status = write ? hostWrite4k (0, lba, blocks, buf, fua, &live) : hostRead4k (0, lba, blocks, buf, &live);
     hostAccountStoreOp (write, t0);
-    cb (ctx, status == kIOReturnSuccess ? 1 : 0, false);
+    cb (ctx, status == kIOReturnSuccess ? 1 : 0, live);
     return kIOReturnSuccess;
   }
   bool pooled = false;

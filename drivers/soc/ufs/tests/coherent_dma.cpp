@@ -326,6 +326,40 @@ void testCoherentCbarUpgrade ()
   (void) &attachUfsStream<decltype (rd), decltype (wr)>;
 }
 
+void testPollFallbackPropagatesLiveDma ()
+{
+  alignas (4096) static uint8_t alignedBuf[4096];
+  std::memset (alignedBuf, 0, sizeof (alignedBuf));
+  std::vector<uint8_t> mem (64 * 1024, 0);
+  gHost.virt = mem.data ();
+  gHost.ready = true;
+  gHost.down = false;
+  gIrqMode = false;
+  gRecoverOwner = false;
+  gHcIs = 0;
+  gHcDb = 0;
+  gNowTick = 1000;
+  gEvents.clear ();
+
+  struct Outcome {
+    bool called = false;
+    int ok = -1;
+    bool live = false;
+  } outcome;
+  auto cb = [] (void *ctx, int ok, bool live) {
+    auto *o = static_cast<Outcome *> (ctx);
+    o->called = true;
+    o->ok = ok;
+    o->live = live;
+  };
+  const IOReturn rc = hostStoreSubmitAsync (false, false, 1, 1, alignedBuf, cb, &outcome);
+  assert (rc == kIOReturnSuccess);
+  assert (outcome.called && outcome.ok == 0 && outcome.live);
+  gHost.ready = true;
+  gHost.down = false;
+  gHcDb = 0;
+}
+
 }  // namespace
 
 int main ()
@@ -333,6 +367,7 @@ int main ()
   testPrepareIssueAndCompleteBarriers ();
   testPhysPagesBatchCoherentPath ();
   testCoherentCbarUpgrade ();
+  testPollFallbackPropagatesLiveDma ();
   std::printf ("ufs-coherent-dma: all tests passed\n");
   return 0;
 }
