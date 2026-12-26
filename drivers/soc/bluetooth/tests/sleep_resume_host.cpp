@@ -37,7 +37,7 @@ struct SleepBoard {
   static constexpr size_t kRxBytes = 64;
   Sim chip;
   bool powered = false, railsOn = false;
-  uint64_t poweredAt = 0;
+  uint64_t poweredAt = 0, ctsBusyUntilUs = 0;
   unsigned unclocked = 0, railsGets = 0, railsPuts = 0;
   uint8_t bten[0x50] = {};
   std::vector<std::pair<uint8_t, uint8_t>> pmicWrites;
@@ -112,7 +112,7 @@ struct SleepBoard {
   {
     if (reg(kUartTxTransCfg) & kUartCtsMask) return true;
     if (loopback()) return rfrReady();
-    return chipReady() && pinIsEngine(24);
+    return chipReady() && pinIsEngine(24) && us >= ctsBusyUntilUs;
   }
   void power()
   {
@@ -528,11 +528,86 @@ static void testUartSuspendResumePreservesControllerAndState()
   CHECK(portSend(db.port, cmd, cmdLen, 500) == kBtOk && dfsBoard.chip.junk == 0);
 }
 
+static void testUartSuspendDrainsTxWhenCancelled()
+{
+  SleepBoard b;
+  const Hw hw = hwFor(b);
+  const Options o = level4Options();
+  gB = Bringup{};
+  CHECK(bringUp(gB, hw, o, fwFor(b), gNvm, sizeof gNvm) == kBtOk && gB.up);
+  CHECK(b.powered && gB.port.baud == 3200000);
+
+  gB.port.raw = gStream;
+  gB.port.rawCap = sizeof gStream;
+  gB.port.rawHave = 0;
+
+  // Hold CTS busy briefly (50 us << 100 ms drain window) and stage an in-flight HCI command.
+  uint8_t cmd[4];
+  const size_t cmdLen = cmdPlain(cmd, sizeof cmd, kOpReadLocalVersion);
+  CHECK(cmdLen == 4);
+  b.ctsBusyUntilUs = b.us + 50;
+  b.write(kWinSe, kUartTxTransLen, uint32_t(cmdLen), "TX length");
+  b.write(kWinSe, kMCmd0, kUartStartTx << kOpcodeShift, "main sequencer: START_TX");
+  b.write(kWinSe, kTxFifo, packWord(cmd, cmdLen), "TX FIFO");
+  CHECK(b.mActive && !b.txFifo.empty());
+
+  // Simulate Sm8750Bluetooth::setPowerState(kOff), which sets gAbort=true (hw.cancelled)
+  // before calling uartSuspend().
+  Hw cancelHw = hw;
+  cancelHw.cancelled = [](void *) { return true; };
+  gB.port.hw = &cancelHw;
+
+  // Default portDrain() must keep honoring cancellation for bring-up callers.
+  CHECK(portDrain(gB.port, 100) == kBtCancelled);
+
+  // uartSuspend() must drain in-flight TX instead of cancelling it mid-frame while BT_EN stays high.
+  b.writeOrder.clear();
+  const unsigned cancelsBefore = gB.port.cancels;
+  CHECK(uartSuspend(gB, cancelHw) == kBtOk);
+  CHECK(b.us >= b.ctsBusyUntilUs);
+  CHECK(!b.mActive && b.txFifo.empty());
+  bool txCancelled = false;
+  for (const std::string &w : b.writeOrder)
+    if (w == "main sequencer: cancel") txCancelled = true;
+  CHECK(!txCancelled);
+  // Only the secondary (RX) sequencer should be cancelled during uartSuspend.
+  CHECK(gB.port.cancels == cancelsBefore + 1);
+  CHECK(b.chip.junk == 0);
+
+  // After resume, the controller must reply cleanly to the command drained before sleep.
+  CHECK(uartResume(gB, hw, o) == kBtOk);
+  (void)portPoll(gB.port);
+  CHECK(gB.port.rawHave >= 7);
+  CHECK(gStream[0] == kH4Event && gStream[1] == kEvCommandComplete && gStream[2] == 0x0c &&
+        gStream[3] == 0x01 && gStream[4] == 0x01 && gStream[5] == 0x10 && gStream[6] == 0x00);
+
+  // CTS stuck beyond the 100 ms drain window still terminates promptly and cancels TX.
+  gB.port.rawHave = 0;
+  b.ctsBusyUntilUs = b.us + 200000;
+  b.write(kWinSe, kUartTxTransLen, uint32_t(cmdLen), "TX length");
+  b.write(kWinSe, kMCmd0, kUartStartTx << kOpcodeShift, "main sequencer: START_TX");
+  b.write(kWinSe, kTxFifo, packWord(cmd, cmdLen), "TX FIFO");
+  CHECK(b.mActive && !b.txFifo.empty());
+  b.writeOrder.clear();
+  const uint64_t t0 = b.us;
+  CHECK(uartSuspend(gB, cancelHw) == kBtOk);
+  CHECK(b.us >= t0 + 100000 && b.us < t0 + 101000);
+  bool stuckTxCancelled = false;
+  for (const std::string &w : b.writeOrder)
+    if (w == "main sequencer: cancel") stuckTxCancelled = true;
+  CHECK(stuckTxCancelled && !b.mActive);
+
+  safeOff(gB, hw, o);
+  gB.port.hw = nullptr;
+  gB.port.raw = nullptr;
+}
+
 int main()
 {
   testTtyBlockingWriteAndSelect();
   testSleepModeSelection();
   testUartSuspendResumePreservesControllerAndState();
+  testUartSuspendDrainsTxWhenCancelled();
   if (failures) {
     std::printf("sleep_resume_host: %d failure(s)\n", failures);
     return 1;

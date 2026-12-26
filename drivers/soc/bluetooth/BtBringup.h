@@ -25,7 +25,9 @@
 //   - every PMIC write is one of BT_EN's five registers (BtHw.h), each read back; only on an APID owned by EE 0;
 //   - every poll is bounded and its timeout an error; a failure stops the ladder there and leaves the hardware safe (safeOff: the
 //     engine stopped, the pins back to inputs with pull-downs, BT_EN low, this driver's clock votes withdrawn, the rails put);
-//   - a pending sleep or stop (Hw::cancelled) ends any poll at once with kBtCancelled.
+//   - a pending sleep or stop (Hw::cancelled) ends any bring-up/runtime poll at once with kBtCancelled;
+//     uartSuspend() alone runs portDrain()'s bounded 100 ms TX drain without honoring cancelled so kParkUart
+//     does not truncate in-flight H4 frames while BT_EN stays high.
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
@@ -376,13 +378,13 @@ inline int portEvent(Port &p, uint8_t *out, size_t cap, unsigned timeoutMs)
 }
 
 // Every byte sent has left: no TX command running and the TX FIFO empty. 0, kBtTx or kBtCancelled.
-inline int portDrain(Port &p, unsigned timeoutMs)
+inline int portDrain(Port &p, unsigned timeoutMs, bool honorCancel = true)
 {
   using namespace detail;
   const Hw &hw = *p.hw;
   const uint64_t deadline = hw.nowUs(hw.ctx) + uint64_t(timeoutMs) * 1000;
   while ((seRd(p, kGeniStatus) & kMCmdActive) || (seRd(p, kTxFifoStatus) & kTxWordsMask)) {
-    if (cancelled(hw)) return kBtCancelled;
+    if (honorCancel && cancelled(hw)) return kBtCancelled;
     if (hw.nowUs(hw.ctx) >= deadline) return kBtTx;
     hw.udelay(hw.ctx, 10);
   }
@@ -813,7 +815,9 @@ inline int uartSuspend(Bringup &b, const Hw &hw)
   if (u.engineUp && u.clocked) {
     p.hw = &hw;
     detail::seWr(p, kUartManualRfr, kRfrManual | kRfrNotReady, "RFR held not ready");
-    (void)portDrain(p, 100);  // 100 ms TX drain matching portSetBaud/portSetFlow and Linux qcom_geni_serial.c
+    // Callers hold hw.cancelled (gAbort) during sleep entry; still honor the bounded 100 ms TX drain
+    // so an in-flight H4 frame is not cancelled mid-packet while BT_EN stays high across kParkUart.
+    (void)portDrain(p, 100, /*honorCancel=*/false);  // 100 ms TX drain matching portSetBaud/portSetFlow and Linux qcom_geni_serial.c
     portStopTx(p); portStopRx(p);
     hw.write(hw.ctx, kWinSe, kMIrqClear, hw.read(hw.ctx, kWinSe, kMIrqStatus), "clear the main sequencer's status");
     hw.write(hw.ctx, kWinSe, kSIrqClear, hw.read(hw.ctx, kWinSe, kSIrqStatus), "clear the secondary sequencer's status");
