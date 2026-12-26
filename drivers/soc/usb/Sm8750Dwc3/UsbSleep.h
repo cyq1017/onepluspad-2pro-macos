@@ -25,6 +25,57 @@ constexpr const char *sleepStateName(SleepState s)
          : s == SleepState::quiesced ? "asleep, disconnected" : "stuck (the glue was unclocked at the wake)";
 }
 
+enum class SleepAction : uint8_t { none, off, on };
+
+// Desired-state handshake between setPowerState() and the USB thread so a
+// timed-out off followed by an on while still awake cancels the stale off.
+class SleepRequest {
+ public:
+  uint32_t requestOff()
+  {
+    wantAwake_ = false;
+    pending_ = SleepAction::off;
+    return ++seq_;
+  }
+  bool requestOn(SleepState state)
+  {
+    wantAwake_ = true;
+    if (state == SleepState::awake) {
+      if (pending_ == SleepAction::off) complete(seq_);   // unblock any waiting kOff immediately
+      pending_ = SleepAction::none;
+      ++seq_;
+      return false;
+    }
+    pending_ = SleepAction::on;
+    ++seq_;
+    return true;
+  }
+  void clearPending() { pending_ = SleepAction::none; }
+  void cancelOn()
+  {
+    wantAwake_ = false;
+    if (pending_ == SleepAction::on) pending_ = SleepAction::none;
+  }
+  SleepAction take(SleepState state, uint32_t *seq)
+  {
+    const SleepAction act = pending_;
+    pending_ = SleepAction::none;
+    if (seq) *seq = seq_;
+    if (act == SleepAction::off && (wantAwake_ || state != SleepState::awake)) return SleepAction::none;
+    if (act == SleepAction::on && (!wantAwake_ || state == SleepState::awake)) return SleepAction::none;
+    return act;
+  }
+  void complete(uint32_t seq) { done_ = seq; }
+  uint32_t done() const { return done_; }
+  bool wantAwake() const { return wantAwake_; }
+  bool canReleaseHandoff(SleepState state) const { return wantAwake_ && state == SleepState::awake; }
+
+ private:
+  SleepAction pending_ = SleepAction::none;
+  bool wantAwake_ = true;
+  uint32_t seq_ = 0, done_ = 0;
+};
+
 struct SleepOn {
   bool touch = false;       // the core may be touched again
   bool reconnect = false;   // drain, the device side again, RUN_STOP on

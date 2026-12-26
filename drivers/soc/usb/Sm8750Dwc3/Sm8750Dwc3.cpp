@@ -282,8 +282,8 @@ const CoreLine *gBorrower;     // who takes the line's entries while the control
 // state machine and the request. QSCRATCH writes ask it too (qsWrite).
 IOLock *gSleepLock;
 UsbSleep gSleep;
-enum : uint32_t { kAskNone = 0, kAskOff = 1, kAskOn = 2 };
-uint32_t gSleepAsk = kAskNone, gSleepSeq, gSleepDone;
+SleepRequest gSleepReq;
+uint32_t gSleepDone;
 bool qsWrite(uint32_t offset, uint32_t value);
 bool sessionValid(bool on);
 // The monitor's `usb cold [sim MASK]` for the USB thread (UsbCold.h): bit 31 pending, bits 4:0 the test hook's mask; due at gColdAskAtMs.
@@ -1997,9 +1997,9 @@ bool sleepStep()
 {
   using namespace dwc3;
   IOLockLock(gSleepLock);
-  const uint32_t ask = gSleepAsk, seq = gSleepSeq;
-  gSleepAsk = kAskNone;
-  if (ask == kAskOff) {
+  uint32_t seq = 0;
+  const SleepAction ask = gSleepReq.take(gSleep.state(), &seq);
+  if (ask == SleepAction::off) {
     const bool halt = gSleep.off(true);
     const uint32_t n = gSleep.sleeps();
     IOLockUnlock(gSleepLock);
@@ -2021,9 +2021,10 @@ bool sleepStep()
                 n, halted, down.clocksOff, down.branchesGated, down.gdscCollapsed, down.gdscsCollapsed, kSleepGdscCount);
     }
     IOLockLock(gSleepLock);
-    gSleepDone = seq;
+    gSleepReq.complete(seq);
+    gSleepDone = gSleepReq.done();
     IOLockWakeup(gSleepLock, &gSleepDone, false);
-  } else if (ask == kAskOn) {
+  } else if (ask == SleepAction::on) {
     // Restore the device-owned hardware once per PM wake, before any device MMIO.
     // The host-loan path has gRunning=false and is handled by setPowerState itself.
     IOLockUnlock(gSleepLock);
@@ -2158,7 +2159,14 @@ bool repeaterMode(bool host)
 bool handoffRelease()
 {
   using namespace dwc3;
+  IOLockLock(gSleepLock);
+  if (!gSleepReq.canReleaseHandoff(gSleep.state())) {
+    IOLockUnlock(gSleepLock);
+    handoffSet(kHoDevice);
+    return false;
+  }
   gRunning = false;
+  IOLockUnlock(gSleepLock);
   const bool halted = gGadget.halt(100);
   if (!halted) {
     note("usb-a2b release REFUSED: device did not halt; host cannot borrow");
@@ -2225,7 +2233,9 @@ void handoffPark()
         }
       }
       if ((gArgs.smmu != 2 || identityVerify()) && takeoverRetry(!clocked)) {
+        IOLockLock(gSleepLock);
         gRunning = true;
+        IOLockUnlock(gSleepLock);
         handoffSet(kHoDevice);
         return;
       }
@@ -2315,7 +2325,9 @@ void usbThread(void *prepared, wait_result_t)
     handoffPark();
   }
   if (gArgs.handoff) handoffSet(kHoDevice);
+  IOLockLock(gSleepLock);
   gRunning = true;
+  IOLockUnlock(gSleepLock);
   if (gArgs.cold == cold::Mode::inherited || !gArgs.coldWait) {
     gHal.note("cold: no link watch (%s)", gArgs.cold == cold::Mode::inherited ? "sm8750-usb-cold=0" : "sm8750-usb-cold-wait=0");
   } else {
@@ -2353,7 +2365,9 @@ void usbThread(void *prepared, wait_result_t)
         const bool ok = coldRestart(sim, why);
         lastReport = nowNs();
         if (!ok) {
+          IOLockLock(gSleepLock);
           gRunning = false;
+          IOLockUnlock(gSleepLock);
           if (!gArgs.handoff) {
             note("cold restart: no takeover went through; the controller is left as it is for the rest of the boot");
             return;
@@ -2367,14 +2381,21 @@ void usbThread(void *prepared, wait_result_t)
     }
     // The hand-off (sm8750-usb-handoff=1): a release only while awake; an ask it cannot act on is dropped.
     if (gArgs.handoff && __atomic_load_n(&gHandoffAsk, __ATOMIC_ACQUIRE) != kAskState) {
+      IOLockLock(gSleepLock);
+      const bool allowRelease = gSleepReq.canReleaseHandoff(gSleep.state());
+      IOLockUnlock(gSleepLock);
       IOLockLock(gHandoffLock);
       const uint32_t ask = handoffTake();
-      const bool release = gSleep.state() == SleepState::awake &&
+      const bool release = allowRelease &&
                            handoffDecide(__atomic_load_n(&gHandoffState, __ATOMIC_ACQUIRE), ask) == HandoffDo::release;
       if (release) handoffSet(kHoReleasing);
       IOLockUnlock(gHandoffLock);
       if (release) {
-        if (!handoffRelease()) { handoffPark(); continue; }
+        if (!handoffRelease()) {
+          if (__atomic_load_n(&gHandoffState, __ATOMIC_ACQUIRE) == kHoDevice) continue;
+          handoffPark();
+          continue;
+        }
         handoffPark();
         lastReport = nowNs();
         continue;
@@ -2890,15 +2911,17 @@ IOReturn Sm8750Dwc3::setPowerState(unsigned long state, IOService *)
   if (!gSleepLock) return sm8750power::kAckNow;
   IOLockLock(gSleepLock);
   if (state == sm8750power::kOff) {
-    if (!gRunning) {
+    if (!gRunning || gSleep.state() != SleepState::awake) {
+      const bool running = gRunning;
+      gSleepReq.cancelOn();
       gSleep.off(false);
       IOLockUnlock(gSleepLock);
-      note("sleep: gRunning=0 (handoff %u): skipping USB power-down; runs after wake",
-           __atomic_load_n(&gHandoffState, __ATOMIC_ACQUIRE));
+      if (!running)
+        note("sleep: gRunning=0 (handoff %u): skipping USB power-down; runs after wake",
+             __atomic_load_n(&gHandoffState, __ATOMIC_ACQUIRE));
       return sm8750power::kAckNow;
     }
-    gSleepAsk = kAskOff;
-    const uint32_t seq = ++gSleepSeq;
+    const uint32_t seq = gSleepReq.requestOff();
     IOLockUnlock(gSleepLock);
     usbKick();
     IOLockLock(gSleepLock);
@@ -2911,18 +2934,19 @@ IOReturn Sm8750Dwc3::setPowerState(unsigned long state, IOService *)
     if (!done) note("sleep: the USB thread did not answer within 500 ms (it acts at its next pass)");
     return sm8750power::kAckNow;
   }
-  if (gSleep.state() == SleepState::awake) {   // the power tree's first on
+  if (!gSleepReq.requestOn(gSleep.state())) {   // first on, or cancels an unexecuted off while still awake
+    gSleepDone = gSleepReq.done();
+    IOLockWakeup(gSleepLock, &gSleepDone, false);
     IOLockUnlock(gSleepLock);
     return sm8750power::kAckNow;
   }
   if (!gRunning) {   // asleep before the takeover: it may run now
     gSleep.on(true);
+    gSleepReq.clearPending();
     IOLockWakeup(gSleepLock, &gSleep, false);
     IOLockUnlock(gSleepLock);
     return sm8750power::kAckNow;
   }
-  gSleepAsk = kAskOn;
-  ++gSleepSeq;
   IOLockUnlock(gSleepLock);
   usbKick();
   return sm8750power::kAckNow;

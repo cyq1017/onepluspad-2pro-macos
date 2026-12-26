@@ -90,10 +90,50 @@ static void testQscratch()
   CHECK(m.recorded() == UsbSleep::kRecorded && m.lost() == 2 && m.deferred() == UsbSleep::kRecorded + 2);
 }
 
+static void testSleepRequest()
+{
+  UsbSleep s;
+  SleepRequest r;
+  // Timed-out off followed by on while still awake cancels stale off and completes waiter immediately.
+  const uint32_t seq = r.requestOff();
+  CHECK(seq == 1 && !r.wantAwake() && !r.canReleaseHandoff(s.state()));
+  CHECK(!r.requestOn(s.state()));
+  CHECK(r.done() == seq && r.wantAwake() && r.canReleaseHandoff(s.state()));
+  CHECK(r.take(s.state(), nullptr) == SleepAction::none && s.state() == SleepState::awake);
+  // Off consumed when thread runs before on; subsequent on wakes and restores.
+  const uint32_t seq2 = r.requestOff();
+  uint32_t got = 0;
+  CHECK(r.take(s.state(), &got) == SleepAction::off && got == seq2);
+  CHECK(s.off(true) && s.state() == SleepState::quiesced);
+  r.complete(got);
+  CHECK(r.done() == seq2);
+  CHECK(r.requestOn(s.state()));
+  CHECK(r.take(s.state(), nullptr) == SleepAction::on);
+  CHECK(s.on(true).reconnect && s.state() == SleepState::awake && r.canReleaseHandoff(s.state()));
+  // Off -> on -> off while quiesced cancels pending wake so hardware stays asleep.
+  CHECK(r.requestOff() > 0 && r.take(SleepState::awake, nullptr) == SleepAction::off);
+  CHECK(s.off(true) && s.state() == SleepState::quiesced);
+  CHECK(r.requestOn(s.state()));
+  r.cancelOn();
+  CHECK(!r.wantAwake() && r.take(SleepState::quiesced, nullptr) == SleepAction::none);
+  UsbSleep early;
+  early.off(false);
+  CHECK(r.requestOn(early.state()));
+  r.clearPending();
+  CHECK(r.take(SleepState::awake, nullptr) == SleepAction::none);
+  // Stuck state cannot release hand-off and drops off action.
+  UsbSleep stuck;
+  stuck.off(true);
+  stuck.on(false);
+  CHECK(stuck.state() == SleepState::stuck && !r.canReleaseHandoff(stuck.state()));
+  CHECK(r.requestOff() > 0 && r.take(stuck.state(), nullptr) == SleepAction::none);
+}
+
 int main()
 {
   testOffOn();
   testQscratch();
+  testSleepRequest();
   std::printf("usb_sleep_host: %s (%d failures)\n", failures ? "FAILED" : "ok", failures);
   return failures ? 1 : 0;
 }
