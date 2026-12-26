@@ -2202,12 +2202,35 @@ static void testCciWaitPastErrors() {
   CHECK(fr.clearedRstDone);
 }
 
+static void testRearEvenExposureCeiling() {
+  LiveRun l(false);
+  l.opt.ae = true;
+  l.opt.antiBandingHz = 0;
+  l.r.b.scene[0] = 1;
+  l.r.ops.liveLimit = 36;
+  const auto &res = l.run();
+  dumpOnFailure(l, res, "RearEvenExposureCeiling");
+  CHECK(res.ok && res.cleanOff && res.exposure == 3194 && res.gain == 16384);
+  const unsigned settledWrites = l.r.b.exposureWrites;
+  // Re-run with a longer capture: once settled at even ceiling 3194 and max gain 16384, no more exposure writes happen.
+  LiveRun longer(false);
+  longer.opt.ae = true;
+  longer.opt.antiBandingHz = 0;
+  longer.r.b.scene[0] = 1;
+  longer.r.ops.liveLimit = 72;
+  const auto &resLong = longer.run();
+  dumpOnFailure(longer, resLong, "RearEvenExposureCeilingLong");
+  CHECK(resLong.ok && resLong.cleanOff && resLong.exposure == 3194 && resLong.gain == 16384);
+  CHECK(longer.r.b.exposureWrites == settledWrites);
+}
+
 int main() {
   testBoard(); testSensors(); testClient(); testFailures();
   testStream(false,false); testStream(true,false); testStream(false,true); testStream(true,true); testStream(false,false,true); testStream(true,false,true);
   testPairLayout(); testLiveTargets(); testLens();
   testPllStandbyReopen();
   testAntiBanding();
+  testRearEvenExposureCeiling();
   testSmmuL3ScatterGatherAndLifecycle();
   testCciWaitPastErrors();
   printf("camera_host: %s (%d failures)\n",failures ? "FAILED":"L1-L4, failure cleanup, full readout, UserClient leases, L3 SMMU and alternating live targets passed",failures);

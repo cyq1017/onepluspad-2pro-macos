@@ -1360,7 +1360,11 @@ class Stream {
   // ------------------------------------------------------------------------------------------------------- exposure loop
   bool aeOn() const { return opt.ae && (!rear_ || !opt.pattern); }
   const ExposureFacts &xf() const { return rear_ ? kRearExposure : kFrontExposure; }
-  uint32_t eMax() const { return mode_ ? (rear_ ? mode_->b : mode_->c) - xf().eMargin : xf().eDefault; }
+  uint32_t eMax() const
+  {
+    const uint32_t cap = mode_ ? (rear_ ? mode_->b : mode_->c) - xf().eMargin : xf().eDefault;
+    return rear_ ? cap & ~1u : cap;
+  }
   bool aeApply(uint32_t e, uint32_t g)
   {
     if (rear_) e &= ~1u;
