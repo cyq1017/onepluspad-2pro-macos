@@ -112,9 +112,33 @@ class IOService : public OSObject {
     std::map<std::string, OSObject *> properties_;
 public:
     bool registered_ = false;
+    IOService *attachedTo_ = nullptr;
+    static inline unsigned attachCalls = 0;
+    static inline unsigned detachCalls = 0;
+    static inline unsigned liveAttachments = 0;
+    static inline unsigned failAttachOnCall = 0;
+    static inline IOService *lastDetachedProvider = nullptr;
     virtual bool init() { return true; }
     virtual void free() {}
-    bool attach(IOService *) { return true; }
+    bool attach(IOService *provider) {
+        ++attachCalls;
+        if (failAttachOnCall && attachCalls == failAttachOnCall) return false;
+        retain();
+        provider->retain();
+        attachedTo_ = provider;
+        ++liveAttachments;
+        return true;
+    }
+    void detach(IOService *provider) {
+        ++detachCalls;
+        lastDetachedProvider = provider;
+        if (attachedTo_ == provider) {
+            attachedTo_ = nullptr;
+            --liveAttachments;
+            provider->release();
+            release();
+        }
+    }
     void registerService(unsigned = 0) { registered_ = true; }
     bool setProperty(const char *key, OSObject *value) {
         if (!key || !value) return false;

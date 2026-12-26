@@ -182,6 +182,31 @@ int main() {
     valid = dynamic_cast<const OSBoolean *>(published->psProperty("TelemetryValid"));
     assert(valid && valid->getValue() == true && published->statusUpdates == staleBase + 2);
 
+    // If candidate->attach(this) fails after child->attach(candidate), detach child before releasing both.
+    low.value[PbmCycles] = 42;
+    low.valid |= pagani_bm_bit(PbmCycles);
+    IOService::attachCalls = 0;
+    IOService::detachCalls = 0;
+    IOService::liveAttachments = 0;
+    IOService::lastDetachedProvider = nullptr;
+    IOService::failAttachOnCall = 2;
+    assert(publish(&owner, low, contract, view, 102000));
+    assert(IOService::attachCalls == 2 && IOService::detachCalls == 1 && IOService::liveAttachments == 0);
+    assert(IOService::lastDetachedProvider != nullptr && IOService::lastDetachedProvider != published);
+    // First-attach failure leaves no attachment and performs no detach.
+    IOService::attachCalls = 0;
+    IOService::detachCalls = 0;
+    IOService::lastDetachedProvider = nullptr;
+    IOService::failAttachOnCall = 1;
+    assert(publish(&owner, low, contract, view, 102500));
+    assert(IOService::attachCalls == 1 && IOService::detachCalls == 0 && IOService::liveAttachments == 0);
+    IOService::attachCalls = 0;
+    IOService::failAttachOnCall = 0;
+    assert(publish(&owner, low, contract, view, 103000));
+    assert(IOService::attachCalls == 2 && IOService::detachCalls == 0 && IOService::liveAttachments == 2);
+    assert(publish(&owner, low, contract, view, 104000));
+    assert(IOService::attachCalls == 2 && IOService::detachCalls == 0 && IOService::liveAttachments == 2);
+
     puts("PowerSource: ChargerData NotChargingReason is 64-bit, resets on release/stale, and announces at bounded rate");
     return 0;
 }

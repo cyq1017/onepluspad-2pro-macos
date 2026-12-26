@@ -205,17 +205,19 @@ public:
             } else if (packSerial && packCycles.known) {
                 AppleSmartBatteryPack *candidate = OSTypeAlloc(AppleSmartBatteryPack);
                 AppleSmartBatteryBank *child = OSTypeAlloc(AppleSmartBatteryBank);
+                bool childAttached = false;
                 if (candidate && candidate->init() && child && child->init() &&
                     candidate->setProperty("ID", (uint64_t)0, 32) &&
                     candidate->setProperty("BankCount", (uint64_t)1, 32) &&
                     candidate->setProperty("BatteryData", batteryData) &&
                     child->setProperty("ID", (uint64_t)0, 32) &&
                     child->setProperty("BatteryData", batteryData) &&
-                    child->attach(candidate) && candidate->attach(this)) {
+                    (childAttached = child->attach(candidate)) && candidate->attach(this)) {
                     pack = candidate;
                     bank = child;
                     newPack = true;
                 } else {
+                    if (childAttached) child->detach(candidate);
                     OSSafeReleaseNULL(child);
                     OSSafeReleaseNULL(candidate);
                 }
