@@ -187,6 +187,32 @@ static void test_search(void)
     run(&r, &s, 1000);
     assert(!r.moves);
   }
+  {   // zero, negative, and non-finite sharpness inputs around a peak must not produce NaN -> uint32_t UB
+    const float cases[6][3] = {
+        {0.f, 10.f, 0.f},
+        {0.f, 10.f, 1.f},
+        {1.f, 10.f, 0.f},
+        {1.f, INFINITY, 1.f},
+        {0.f, 10.f, NAN},
+        {-1.f, 10.f, 1.f},
+    };
+    for (size_t k = 0; k < 6; ++k) {
+      ErhaiFocus f = {.state = kErhaiFocusCoarse, .first = 300, .step = 40, .coarse = 40, .count = 3, .infinity = 300};
+      for (uint32_t i = 0; i < 3; ++i) {
+        const ErhaiFocusSample m = {cases[k][i], 1.f, 80.f, 0.f};
+        erhaiFocusNext(&f, &m);
+      }
+      assert(f.state == kErhaiFocusCheck);
+      assert(f.want == f.first + 1u * f.step);
+    }
+    // Verify a flat bright frame legitimately yields sharpness == 0.f from erhaiFocusMeasure().
+    static uint8_t raw[kStride * kH];
+    memset(raw, 0x96, sizeof raw);
+    const Sm8750CameraLiveFrame frame = {.sensor = kSm8750CameraRear, .width = kW, .height = kH, .stride = kStride, .bayer = 3,
+                                         .exposure = 1000, .gain = 100};
+    const ErhaiFocusSample flat = erhaiFocusMeasure(raw, &frame);
+    assert(flat.sharpness == 0.f && flat.mean >= 16.f);
+  }
 }
 
 int main(void)
