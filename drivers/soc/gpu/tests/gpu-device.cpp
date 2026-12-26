@@ -668,6 +668,28 @@ static void waiting()
     CHECK(status==kIOReturnAborted);
 }
 
+/* Closing the last handle to a waited event and immediately reusing its slot must still finish the wait. */
+static void waitSlotReuse()
+{
+    Rig rig;
+    Client a(rig);
+    bool sawTimeout=false;
+    for(int iter=0;iter<40;++iter) {
+        const auto e1=a.event(0);
+        IOReturn status=kIOReturnBusy;
+        std::thread waiter([&] {status=a.wait({{e1.handle,5}},now()+UINT64_C(50000000));});
+        while(!a.c->slots.waiting)std::this_thread::yield();
+        CHECK(!rig.device.closeHandle(a.c,e1.handle));
+        const auto e2=a.event(0);
+        CHECK(e2.value_slot==e1.value_slot);
+        waiter.join();
+        if(status==kIOReturnTimeout) {sawTimeout=true;break;}
+        CHECK(status==kIOReturnSuccess);
+        CHECK(!rig.device.closeHandle(a.c,e2.handle));
+    }
+    CHECK(!sawTimeout);
+}
+
 static void sharedEvents()
 {
     Rig rig;
@@ -1052,7 +1074,7 @@ int main()
 {
     std::setvbuf(stdout,nullptr,_IONBF,0);
     memory();closing();imports();budget();purgeable();purgeRace();surfaces();surfacePages();
-    order();surfaceOrder();promises();governor();limits();fairness();desktop();awaited();across();zeros();cpuLocks();surfacePurge();waiting();sharedEvents();dying();
+    order();surfaceOrder();promises();governor();limits();fairness();desktop();awaited();across();zeros();cpuLocks();surfacePurge();waiting();waitSlotReuse();sharedEvents();dying();
     recovery();recoveryOfBoth();lostWriters();asleep();recovering();refusals();clocks();switching();
     a830HostShutdown();
     if(!failures)std::puts("gpu device: ok");

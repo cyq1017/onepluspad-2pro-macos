@@ -9,6 +9,7 @@ struct GpuSlots {
     GpuPage *page=nullptr;
     uint32_t waiting=0;                                /* threads asleep on this page; also what they sleep on */
     uint64_t used[(GpuPageSlots+63)/64]={};
+    uint64_t generation[GpuPageSlots]={};
 
     int take()
     {
@@ -19,6 +20,8 @@ struct GpuSlots {
     void give(uint32_t slot) {used[slot/64]&=~(UINT64_C(1)<<(slot%64));}
     void store(uint32_t slot,uint64_t value) {__atomic_store_n(&page->slots[slot],value,__ATOMIC_RELEASE);}
     uint64_t load(uint32_t slot) const {return __atomic_load_n(&page->slots[slot],__ATOMIC_ACQUIRE);}
+    uint64_t gen(uint32_t slot) const {return __atomic_load_n(&generation[slot],__ATOMIC_ACQUIRE);}
+    void retire(uint32_t slot) {__atomic_fetch_add(&generation[slot],1u,__ATOMIC_RELEASE);}
     /* After a store. The fence orders it before the look at waiting, as a waiter counts itself before it looks at the slot. */
     void wake()
     {

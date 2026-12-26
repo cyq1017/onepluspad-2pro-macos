@@ -127,6 +127,7 @@ void GpuDevice::dropViewLocked(GpuView *view)
         GpuHeld held(scheduler_.completion());
         view->unlink();
         slots->store(view->slot,UINT64_MAX);           /* whoever waits for it is done waiting */
+        slots->retire(view->slot);                     /* stays visible even if the slot is reused immediately */
     }
     slots->give(view->slot);
     slots->wake();
@@ -232,7 +233,7 @@ IOReturn GpuDevice::wait(GpuConnection *c,const void *input,size_t bytes)
     const auto request=read<GpuWait>(at);
     if(!request.count || request.flags&~GpuWaitAny || bytes!=sizeof request+request.count*uint64_t(sizeof(GpuPoint)))
         return kIOReturnBadArgument;
-    struct Slot {uint32_t slot;uint64_t value;};
+    struct Slot {uint32_t slot;uint64_t value,generation;};
     Slot few[8],*slots=request.count<=8?few:IONewData(Slot,request.count);
     if(!slots)return kIOReturnNoMemory;
     IOReturn status=kIOReturnSuccess;
@@ -242,12 +243,16 @@ IOReturn GpuDevice::wait(GpuConnection *c,const void *input,size_t bytes)
             const auto point=read<GpuPoint>(at);
             const GpuHandleEntry *e=entryLocked(c,point.handle,1u<<GpuHandleEntry::Queue|1u<<GpuHandleEntry::Event);
             if(!e) {status=kIOReturnBadArgument;break;}
-            slots[i]={e->view->slot,point.value};
+            slots[i]={e->view->slot,point.value,c->slots.gen(e->view->slot)};
         }
     }
     if(!status)status=sleep(&c->slots.waiting,&c->closed,request.deadline,[&] {
         uint32_t reached=0;
-        for(uint32_t i=0;i<request.count;++i)reached+=c->slots.load(slots[i].slot)>=slots[i].value;
+        for(uint32_t i=0;i<request.count;++i) {
+            const uint64_t value=c->slots.load(slots[i].slot);
+            const uint64_t gen=c->slots.gen(slots[i].slot);
+            reached+=gen!=slots[i].generation || value>=slots[i].value;
+        }
         return request.flags&GpuWaitAny?reached!=0:reached==request.count;
     });
     if(slots!=few)IODeleteData(slots,Slot,request.count);
