@@ -102,19 +102,26 @@ template <class Hal> bool glueStore(Hal &h, uint32_t off, uint32_t v, unsigned &
   ++glueStores;
   return true;
 }
+template <class Hal> bool glueModify(Hal &h, uint32_t off, uint32_t clear, uint32_t set, unsigned &stores, unsigned &glueStores)
+{
+  if (!h.glueClocked()) return false;
+  const uint32_t next = (h.rd(sm8750hw::kQscratch + off) & ~clear) | set;
+  return glueStore(h, off, next, stores, glueStores);
+}
 // The core's PIPE clock: the USB 3 PHY's, or the UTMI clock in its place (dwc3-qcom's sequence: the PIPE clock off, both selects, the
 // PIPE clock on, 100 us each).
 template <class Hal> bool selectPipeClock(Hal &h, bool usb3, unsigned &stores, unsigned &glueStores)
 {
   using namespace sm8750hw;
+  if (!h.glueClocked()) return false;
   const uint64_t cfg = kQscratch + kQsGeneralCfg;
   const uint32_t selects = usb3 ? 0 : kUtmiAsPipe;
-  if ((h.rd(cfg) & kUtmiAsPipe) == selects) return true;
-  if (!glueStore(h, kQsGeneralCfg, h.rd(cfg) | kQsPipeUtmiClkDis, stores, glueStores)) return false;
+  if ((h.rd(cfg) & (kUtmiAsPipe | kQsPipeUtmiClkDis)) == selects) return true;
+  if (!glueModify(h, kQsGeneralCfg, 0, kQsPipeUtmiClkDis, stores, glueStores)) return false;
   h.delayUs(100);
-  if (!glueStore(h, kQsGeneralCfg, (h.rd(cfg) & ~kUtmiAsPipe) | selects, stores, glueStores)) return false;
+  if (!glueModify(h, kQsGeneralCfg, kUtmiAsPipe, selects, stores, glueStores)) return false;
   h.delayUs(100);
-  if (!glueStore(h, kQsGeneralCfg, h.rd(cfg) & ~kQsPipeUtmiClkDis, stores, glueStores)) return false;
+  if (!glueModify(h, kQsGeneralCfg, kQsPipeUtmiClkDis, 0, stores, glueStores)) return false;
   return true;
 }
 
@@ -161,17 +168,15 @@ template <class Hal> SwitchResult hostSwitch(Hal &h, bool usb3)
     return r;
   }
   if ((r.found.qsHs & kOverrideHs) || (r.found.qsSs & kOverrideSs)) {
-    if (!glueStore(h, kQsSsPhyCtrl, h.rd(kQscratch + kQsSsPhyCtrl) & ~kOverrideSs, r.stores, r.glueStores) ||
-        !glueStore(h, kQsHsPhyCtrl, h.rd(kQscratch + kQsHsPhyCtrl) & ~kOverrideHs, r.stores, r.glueStores)) {
+    if (!glueModify(h, kQsSsPhyCtrl, kOverrideSs, 0, r.stores, r.glueStores) ||
+        !glueModify(h, kQsHsPhyCtrl, kOverrideHs, 0, r.stores, r.glueStores)) {
       r.why = "the glue clocks read off before a QSCRATCH store: not written (K:7dffd78b342d)";
-      r.now = readCoreWords(h);
       return r;
     }
     r.overrideCleared = true;
   }
   if (!selectPipeClock(h, usb3, r.stores, r.glueStores)) {
     r.why = "the glue clocks read off before a QSCRATCH store: not written (K:7dffd78b342d)";
-    r.now = readCoreWords(h);
     return r;
   }
   if (mode != kPrtcapHost) {
@@ -251,10 +256,9 @@ template <class Hal> BackResult backToDevice(Hal &h, const SwitchResult &sw)
   wr(kGuctl1, sw.found.guctl1);
   if (sw.clockGatingOff) wr(kGctl, rd(kGctl) & ~kGctlDsblClkGtng);   // as found, once the core no longer reads host
   if (sw.overrideCleared) {
-    if (!glueStore(h, kQsSsPhyCtrl, h.rd(kQscratch + kQsSsPhyCtrl) | (sw.found.qsSs & kOverrideSs), b.stores, b.glueStores) ||
-        !glueStore(h, kQsHsPhyCtrl, h.rd(kQscratch + kQsHsPhyCtrl) | (sw.found.qsHs & kOverrideHs), b.stores, b.glueStores)) {
+    if (!glueModify(h, kQsSsPhyCtrl, 0, sw.found.qsSs & kOverrideSs, b.stores, b.glueStores) ||
+        !glueModify(h, kQsHsPhyCtrl, 0, sw.found.qsHs & kOverrideHs, b.stores, b.glueStores)) {
       b.why = "the glue clocks read off before a QSCRATCH store: the override is not restored (K:7dffd78b342d)";
-      b.now = readCoreWords(h);
       return b;
     }
     b.overrideRestored = true;

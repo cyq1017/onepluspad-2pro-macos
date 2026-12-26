@@ -41,7 +41,9 @@ struct Model {
   // records
   std::vector<std::string> violations;
   std::vector<std::pair<uint64_t, uint32_t>> stores;
-  unsigned glueStores = 0, xhciStores = 0;
+  unsigned glueStores = 0, xhciStores = 0, offClockCoreLoads = 0, offClockStoreAttempts = 0;
+  int dropClockOnQsRead = -1;
+  unsigned qsReads = 0;
   uint64_t timeUs = 0;
 
   bool coreOn() const { return gdsc && master && cfgNoc && aggre; }
@@ -58,7 +60,7 @@ struct Model {
   uint32_t rd(uint64_t pa)
   {
     if (pa >= kGcc && pa < kGcc + 0x100000) return gccWord(uint32_t(pa - kGcc));
-    if (!coreOn()) violation("a core load with the core unclocked");
+    if (!coreOn()) { ++offClockCoreLoads; violation("a core load with the core unclocked"); }
     if (pa == kDwc3 + kGsnpsid) return gsnpsid;
     if (pa == kDwc3 + kGversion) return gversion;
     if (pa == kDwc3 + kGctl) return gctl;
@@ -75,9 +77,21 @@ struct Model {
       if (deviceCanHalt && !(dctl & kDctlRunStop) && --haltReads <= 0) dsts |= kDstsDevCtrlHlt;
       return dsts;
     }
-    if (pa == kQscratch + kQsGeneralCfg) return qsGeneral;
-    if (pa == kQscratch + kQsHsPhyCtrl) return qsHs;
-    if (pa == kQscratch + kQsSsPhyCtrl) return qsSs;
+    if (pa == kQscratch + kQsGeneralCfg) {
+      const uint32_t v = qsGeneral;
+      if (int(++qsReads) == dropClockOnQsRead) aggre = false;
+      return v;
+    }
+    if (pa == kQscratch + kQsHsPhyCtrl) {
+      const uint32_t v = qsHs;
+      if (int(++qsReads) == dropClockOnQsRead) aggre = false;
+      return v;
+    }
+    if (pa == kQscratch + kQsSsPhyCtrl) {
+      const uint32_t v = qsSs;
+      if (int(++qsReads) == dropClockOnQsRead) aggre = false;
+      return v;
+    }
     if (pa >= kXhci && pa < kXhci + 0x20) return cap[(pa - kXhci) / 4];
     if (pa == op() + kOpUsbCmd) {
       if ((usbcmd & kUsbCmdHcrst) && --hcrstReads <= 0) usbcmd &= ~kUsbCmdHcrst;
@@ -90,6 +104,7 @@ struct Model {
     stores.push_back({pa, v});
     if (dropClockAfterStores >= 0 && int(stores.size()) > dropClockAfterStores) aggre = false;
     if (!coreOn()) {
+      ++offClockStoreAttempts;
       violation("a store with the core unclocked");
       return;
     }
@@ -227,6 +242,12 @@ void testSwitch()
   u.qsGeneral = kQsPipeUtmiClkSel | kQsPipe3PhystatusSw;
   TestHal hu{u};
   CHECK(hostSwitch(hu, false).ok && u.glueStores == 2);
+  // UTMI-as-PIPE already selected, but PIPE clock still disabled: selectPipeClock() must clear kQsPipeUtmiClkDis.
+  Model ud;
+  ud.qsGeneral = kQsPipeUtmiClkSel | kQsPipe3PhystatusSw | kQsPipeUtmiClkDis;
+  TestHal hud{ud};
+  unsigned st = 0, gst = 0;
+  CHECK(selectPipeClock(hud, false, st, gst) && !(ud.qsGeneral & kQsPipeUtmiClkDis) && gst > 0);
   // On the USB 3 PHY: its PIPE clock before the soft reset, and the UTMI clock back before anything else, so that the PHY may stop.
   Model p;
   p.qsGeneral = kUtmiAsPipe | 4;
@@ -273,7 +294,36 @@ void testGates()
   CHECK(d.glueStores == 0);
   bool offClockStore = false;
   for (const auto &v : d.violations) offClockStore |= v.find("QSCRATCH") != std::string::npos;
-  CHECK(!offClockStore);
+  CHECK(!offClockStore && d.offClockCoreLoads == 0);
+  // Glue clock lost before selectPipeClock()'s initial QSCRATCH read: no load, no store, no violation.
+  Model pipeOff;
+  pipeOff.aggre = false;
+  TestHal hpipeOff{pipeOff};
+  unsigned pst = 0, pgst = 0;
+  CHECK(!selectPipeClock(hpipeOff, false, pst, pgst) && pipeOff.qsReads == 0 && pst == 0 && pgst == 0 &&
+        pipeOff.offClockCoreLoads == 0 && pipeOff.offClockStoreAttempts == 0 && pipeOff.violations.empty());
+  // Clock drops between QSCRATCH RMW load and store inside glueModify(): pre-store gate stops the write with zero violations.
+  Model mid;
+  mid.qsGeneral = kUtmiAsPipe | 4;
+  mid.qsSs = kOverrideSs;
+  mid.dropClockOnQsRead = 4;   // 3 in readCoreWords(), 4th is glueModify()'s read of kQsSsPhyCtrl
+  TestHal hmid{mid};
+  const SwitchResult smid = hostSwitch(hmid, true);
+  CHECK(!smid.ok && std::strstr(smid.why, "K:7dffd78b342d") != nullptr);
+  CHECK(mid.qsReads == 4 && mid.glueStores == 0 && mid.offClockCoreLoads == 0 && mid.offClockStoreAttempts == 0 && mid.violations.empty());
+  // Reverse override restoration with glue clock dropped during RMW: pre-store gate refuses with zero violations.
+  Model rev;
+  rev.qsSs = kOverrideSs;
+  TestHal hrev{rev};
+  const SwitchResult srev = hostSwitch(hrev, false);
+  CHECK(srev.ok && srev.overrideCleared);
+  rev.qsReads = 0;
+  rev.glueStores = 0;
+  rev.dropClockOnQsRead = 2;   // 1 in selectPipeClock(), 2nd is glueModify(kQsSsPhyCtrl)
+  rev.violations.clear();
+  const BackResult brev = backToDevice(hrev, srev);
+  CHECK(!brev.ok && !brev.overrideRestored && std::strstr(brev.why, "K:7dffd78b342d") != nullptr);
+  CHECK(rev.qsReads == 2 && rev.glueStores == 0 && rev.offClockCoreLoads == 0 && rev.offClockStoreAttempts == 0 && rev.violations.empty());
   // An unknown IP: nothing stored.
   Model i;
   i.gsnpsid = 0x12345678;
