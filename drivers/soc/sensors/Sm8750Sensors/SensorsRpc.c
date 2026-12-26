@@ -160,9 +160,13 @@ void ssr_core_receive(SsrCore *c, const uint8_t *data, uint32_t length)
     uint32_t value = 0;
     for (unsigned i = 0; i < 8; ++i) ctx |= (uint64_t)data[i] << (8 * i);
     for (unsigned i = 0; i < 4; ++i) value |= (uint32_t)data[8 + i] << (8 * i);
-    __atomic_store_n(&c->response_value, (int32_t)value, __ATOMIC_RELEASE);
-    __atomic_store_n(&c->response_ctx, ctx, __ATOMIC_RELEASE);
-    __atomic_fetch_add(&c->responses, 1u, __ATOMIC_RELEASE);
+    /* Even-completed seqlock on c->responses so invoke() never pairs a response ctx with a newer value. */
+    const uint32_t seq = __atomic_load_n(&c->responses, __ATOMIC_RELAXED);
+    __atomic_store_n(&c->responses, seq + 1u, __ATOMIC_RELAXED);
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    __atomic_store_n(&c->response_value, (int32_t)value, __ATOMIC_RELAXED);
+    __atomic_store_n(&c->response_ctx, ctx, __ATOMIC_RELAXED);
+    __atomic_store_n(&c->responses, seq + 2u, __ATOMIC_RELEASE);
 }
 
 /* ---- one invoke ---- */
@@ -205,16 +209,21 @@ static int invoke(SsrCore *c, int kernel, uint32_t handle, uint32_t sc, const Ar
     put32(message + 20, sc);
     put64(message + 24, page ? bus(c, c->cfg.arena_pa + kMeta) : 0);
     put64(message + 32, page ? kPage : 0);
-    uint32_t seen = __atomic_load_n(&c->responses, __ATOMIC_ACQUIRE);
+    uint32_t seen = __atomic_load_n(&c->responses, __ATOMIC_ACQUIRE) & ~1u;
     if (c->ops->publish) c->ops->publish(CTX);
     if (c->ops->send(CTX, message, sizeof message)) return InvokeRefused;
     const uint64_t since = now(c);
     for (;;) {
-        const uint32_t responses = __atomic_load_n(&c->responses, __ATOMIC_ACQUIRE);
-        if (responses != seen) {
-            seen = responses;
-            if (__atomic_load_n(&c->response_ctx, __ATOMIC_ACQUIRE) == ctx) {
-                *value = __atomic_load_n(&c->response_value, __ATOMIC_ACQUIRE);
+        const uint32_t seq = __atomic_load_n(&c->responses, __ATOMIC_ACQUIRE);
+        if (seq & 1u) continue;
+        if (seq != seen) {
+            const uint64_t rctx = __atomic_load_n(&c->response_ctx, __ATOMIC_RELAXED);
+            const int32_t rval = __atomic_load_n(&c->response_value, __ATOMIC_RELAXED);
+            __atomic_thread_fence(__ATOMIC_ACQUIRE);
+            if (__atomic_load_n(&c->responses, __ATOMIC_RELAXED) != seq) continue;
+            seen = seq;
+            if (rctx == ctx) {
+                *value = rval;
                 return InvokeOk;
             }
             c->stray++;

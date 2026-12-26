@@ -31,5 +31,15 @@ int main(void) {
     assert(!ssr_core_retry(c));
     ssr_core_channel(c,0); assert(ssr_core_step(c));
     assert(c->status.stage==SsrStChannel && c->status.release==SSR_RELEASE_NONE);
+    /* ssr_core_receive uses an even-completed seqlock generation on c->responses. */
+    uint8_t short_msg[8]={0};
+    const uint32_t before=c->responses;
+    ssr_core_receive(c,short_msg,sizeof short_msg);
+    assert(c->responses==before);
+    uint8_t resp[12]={0x11,0x22,0x33,0x44,0x55,0x66,0x77,0x88,0xef,0xbe,0xad,0xde};
+    ssr_core_receive(c,resp,sizeof resp);
+    assert(c->responses==before+2u && (c->responses & 1u)==0u);
+    assert(c->response_ctx==UINT64_C(0x8877665544332211));
+    assert(c->response_value==(int32_t)UINT32_C(0xdeadbeef));
     free(c);
 }
