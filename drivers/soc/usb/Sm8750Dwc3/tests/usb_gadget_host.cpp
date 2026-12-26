@@ -53,7 +53,7 @@ struct FakeHal {
         evWrite = 0;
       }
       v &= ~DCTL_CSFTRST;
-      if (v & DCTL_RUN_STOP) regs[DSTS] &= ~DSTS_DEVCTRLHLT; else regs[DSTS] |= DSTS_DEVCTRLHLT;
+      if (!holdHalt && (v & DCTL_RUN_STOP)) regs[DSTS] &= ~DSTS_DEVCTRLHLT; else regs[DSTS] |= DSTS_DEVCTRLHLT;
     }
     regs[off] = v;
   }
@@ -69,6 +69,11 @@ struct FakeHal {
       return;
     }
     uint32_t result = v & ~DEPCMD_CMDACT;
+    if (failCmd && c.command == failCmd) {
+      failCmd = 0;
+      regs[b + 12] = (result & 0xffff0fffu) | (2u << 12);   // non-timeout DEPCMD error status
+      return;
+    }
     switch (c.command) {
     case CMD_STARTTRANSFER:
       assert(!eps[phys].active);
@@ -94,6 +99,8 @@ struct FakeHal {
   // and once a command is stuck every later one is (inferred: energy-e4 after the replug); a bus reset drops a held SETUP but not a
   // stuck command; DCTL.CSFTRST clears it all.
   bool fsm = false, owes = false, stuck = false;
+  uint32_t failCmd = 0;
+  bool holdHalt = false;
   std::string held;
   unsigned softResets = 0, stuckCmds = 0;
   void deliverHeld()
@@ -1316,6 +1323,35 @@ static void wedgeScenarios(bool quiet)
     CHECK((h.regs[DCTL] & DCTL_RUN_STOP) && h.eps[0].active && h.trbType(0) == TRBCTL_CONTROL_SETUP);
     enumerate(h, g, 7);
     CHECK(g.stats.resets == resets + 1);
+    // A failed init() or run() after softReset() must keep wedged_ set and not count a recovery.
+    {
+      h.stuck = true;
+      step(g);
+      h.tx[0] = "wedge2";
+      step(g);
+      CHECK(g.wedged());
+      const unsigned prevRec = g.stats.recoveries;
+      // Case A: non-timeout DEPCMD error during init().
+      h.failCmd = CMD_DEPSTARTCFG;
+      CHECK(!g.recover(true, &waited));
+      CHECK(g.wedged() && g.stats.recoveries == prevRec);
+      // Case B: init() succeeds, but DSTS_DEVCTRLHLT stays set during run(50).
+      FakeHal sh;
+      sh.fsm = true;
+      G sg{};
+      boot(sh, sg, false);
+      enumerate(sh, sg, 11);
+      sh.stuck = true;
+      sh.tx[0] = "wedge3";
+      step(sg);
+      CHECK(sg.wedged());
+      sh.holdHalt = true;
+      CHECK(!sg.recover(true, &waited));
+      CHECK(sg.wedged() && sg.stats.recoveries == 0);
+      sh.holdHalt = false;
+      CHECK(sg.recover(true, &waited));
+      CHECK(!sg.wedged() && sg.stats.recoveries == 1);
+    }
   }
   // A silent wedge: four EP0 recoveries with no control transfer completed in between mark the gadget wedged.
   {

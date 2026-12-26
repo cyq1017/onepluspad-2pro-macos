@@ -483,10 +483,14 @@ public:
     }
     const GadgetStats kept = stats;
     if (!softReset(dwc31, waitedUs)) return false;   // still wedged
-    const bool ok = init();   // clears wedged_; DEPSTARTCFG, EP0, the transfer resources, the TX FIFO plan
+    const bool inited = init();   // init() clears wedged_; restore it if init() or run(50) fails
     stats = kept;
+    if (!inited || !run(50)) {
+      wedged_ = true;
+      return false;
+    }
     ++stats.recoveries;
-    return ok && run(50);
+    return true;
   }
   // After a wake (the gadget kept across the freeze): a fresh budget for the event trace and the SETUP notes, so the requests the host
   // sent while the system was frozen (answered late) and their recovery show in the log.
