@@ -239,6 +239,44 @@ class MenuConfigTests(unittest.TestCase):
             self.assertEqual(cli_main(["default", str(cfg), "android"]), 0)
             self.assertEqual(parse_unixnu_toml(cfg.read_text())["default"], "android")
 
+    def test_write_atomic_unlinks_temp_on_error(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = root / "unixnu.toml"
+            self.assertEqual(cli_main(["generate", "--layout", "android-macos", "-o", str(cfg)]), 0)
+            original = cfg.read_text(encoding="utf-8")
+
+            with mock.patch.object(Path, "replace", side_effect=OSError("rename failed")):
+                with self.assertRaisesRegex(OSError, "rename failed"):
+                    cli_main(["default", str(cfg), "android"])
+            self.assertEqual(cfg.read_text(encoding="utf-8"), original)
+            self.assertEqual(sorted(p.name for p in root.iterdir()), ["unixnu.toml"])
+
+            real_ntf = tempfile.NamedTemporaryFile
+
+            class FailingWriter:
+                def __init__(self, inner):
+                    self._inner = inner
+                    self.name = inner.name
+
+                def __enter__(self):
+                    self._inner.__enter__()
+                    return self
+
+                def __exit__(self, *args):
+                    return self._inner.__exit__(*args)
+
+                def write(self, _data):
+                    raise OSError("disk full")
+
+            with mock.patch.object(tempfile, "NamedTemporaryFile", side_effect=lambda *a, **kw: FailingWriter(real_ntf(*a, **kw))):
+                with self.assertRaisesRegex(OSError, "disk full"):
+                    cli_main(["default", str(cfg), "android"])
+            self.assertEqual(cfg.read_text(encoding="utf-8"), original)
+            self.assertEqual(sorted(p.name for p in root.iterdir()), ["unixnu.toml"])
+
 
 if __name__ == "__main__":
     unittest.main()
