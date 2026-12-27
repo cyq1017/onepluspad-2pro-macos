@@ -444,7 +444,10 @@ class StoreImage:
                 blocks, offset = self.chunks[i]
                 n = min(end, self.starts[i] + blocks) - block
                 self.handle.seek(offset + (block - self.starts[i]) * PAGE)
-                out += self.handle.read(n * PAGE)
+                data = self.handle.read(n * PAGE)
+                if len(data) != n * PAGE:
+                    raise OSError(f'{self.handle.name}: short read at block {block} of the store image')
+                out += data
             else:
                 n = min(end, self.starts[i + 1] if i + 1 < len(self.starts) else end) - block
                 out += bytes(n * PAGE)

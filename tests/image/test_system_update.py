@@ -4,6 +4,7 @@
 from pathlib import Path
 import struct
 import sys
+import tempfile
 import types
 import unittest
 import uuid
@@ -37,6 +38,33 @@ class KeptVolumes(unittest.TestCase):
     def test_a_feature_nobody_knows_is_refused(self):
         with self.assertRaisesRegex(ValueError, 'incompatible features 0x200'):
             self.volumes(0x201)
+
+
+class StoreImageShortRead(unittest.TestCase):
+    def test_intact_and_truncated_raw_chunks(self):
+        pages = 1
+        base = 1 + system_disk.bitmap_blocks(pages)
+        payload = bytes(range(256)) * (system_disk.PAGE // 256)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'store.img'
+            writer = system_disk.SparseWriter(path, base + pages)
+            writer.put(base, payload)
+            writer.close()
+            store = system_disk.StoreImage(path, pages)
+            try:
+                self.assertEqual(store.pages(0, 1), payload)
+            finally:
+                store.handle.close()
+            size = path.stat().st_size
+            for cut in (1, system_disk.PAGE):
+                with path.open('r+b') as handle:
+                    handle.truncate(size - cut)
+                store = system_disk.StoreImage(path, pages)
+                try:
+                    with self.assertRaisesRegex(OSError, 'short read'):
+                        store.pages(0, 1)
+                finally:
+                    store.handle.close()
 
 
 if __name__ == '__main__':
