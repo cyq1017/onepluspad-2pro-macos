@@ -398,5 +398,59 @@ class MemberDownload(unittest.TestCase):
         self.assertEqual(self.download().read_bytes(), self.content)
         self.assertEqual(sorted(self.requested), list(range(self.CHUNKS)))
 
+
+class GuestJobCleanup(unittest.TestCase):
+    def run_job(self, folder, disk, run_side_effect=None, returncode=0, log_text=apfs_vm.OK + '\n'):
+        work = Path(folder) / 'sub'
+        work.mkdir(exist_ok=True)
+        tools = types.SimpleNamespace(work=work, kernel=lambda: 'vmlinuz')
+        log = Path(folder) / 'guest.log'
+        created = []
+
+        def fake_initramfs(_tools, _script, path, _binaries):
+            Path(path).write_bytes(b'initramfs')
+            created.append(Path(path))
+            return Path(path)
+
+        def fake_run(_cmd, stdout=None, **_kwargs):
+            if run_side_effect is not None:
+                raise run_side_effect
+            if stdout is not None:
+                stdout.write(log_text)
+            return types.SimpleNamespace(returncode=returncode)
+
+        with mock.patch.object(apfs_vm, 'initramfs', side_effect=fake_initramfs), \
+             mock.patch.object(apfs_vm.subprocess, 'run', side_effect=fake_run):
+            try:
+                return apfs_vm.job(tools, 'test', 'true', [(disk, False)], log, timeout=5), created[0]
+            except Exception:
+                raise
+
+    def test_timeout_removes_initramfs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            disk = Path(folder) / 'disk.img'
+            disk.write_bytes(b'x')
+            initramfs_path = Path(folder) / 'test.initramfs'
+            with self.assertRaisesRegex(apfs_vm.Failed, 'no result in 5 s'):
+                self.run_job(folder, disk, run_side_effect=apfs_vm.subprocess.TimeoutExpired(['qemu'], 5))
+            self.assertFalse(initramfs_path.exists())
+
+    def test_non_regular_disk_removes_initramfs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            not_a_file = Path(folder) / 'missing.img'
+            initramfs_path = Path(folder) / 'test.initramfs'
+            with self.assertRaisesRegex(apfs_vm.Failed, 'regular image files'):
+                self.run_job(folder, not_a_file)
+            self.assertFalse(initramfs_path.exists())
+
+    def test_success_removes_initramfs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            disk = Path(folder) / 'disk.img'
+            disk.write_bytes(b'x')
+            text, initramfs_path = self.run_job(folder, disk)
+            self.assertIn(apfs_vm.OK, text)
+            self.assertFalse(initramfs_path.exists())
+
+
 if __name__ == '__main__':
     unittest.main()

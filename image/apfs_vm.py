@@ -247,24 +247,26 @@ def job(tools, name, script, disks, log, memory_mib=4096, cpus=4, timeout=7200, 
         return local_job(tools, name, script, disks, log, timeout, ranges)
     work = tools.work.parent
     image = initramfs(tools, script, work / f'{name}.initramfs', binaries)
-    command = ['qemu-system-x86_64', '-enable-kvm', '-cpu', 'host', '-m', str(memory_mib), '-smp', str(cpus),
-               '-kernel', tools.kernel(), '-initrd', image, '-append', 'console=ttyS0 panic=-1 loglevel=3',
-               '-nographic', '-no-reboot', '-nodefaults', '-serial', 'stdio']
-    for index, (path, writable) in enumerate(disks):
-        if not Path(path).is_file():
-            raise Failed(f'guest disks must be regular image files: {path}')
-        filename = str(Path(path).resolve()).replace(',', ',,')
-        window = (f",offset={ranges[index][0]},size={ranges[index][1]}" if ranges and index in ranges else "")
-        command += ['-drive', f'file={filename},format=raw{window},if=virtio,cache=writeback,aio=threads,'
-                              f'readonly={"off" if writable else "on"},discard=unmap']
-    print(f'helper {name}: ' + ' '.join(f'{Path(p).name}{"" if w else "(ro)"}' for p, w in disks), flush=True)
-    with open(log, 'w') as out:
-        try:
-            result = subprocess.run([str(c) for c in command], stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                           timeout=timeout, check=False)
-        except subprocess.TimeoutExpired:
-            raise Failed(f'helper {name}: no result in {timeout} s (log {log})')
-    image.unlink()
+    try:
+        command = ['qemu-system-x86_64', '-enable-kvm', '-cpu', 'host', '-m', str(memory_mib), '-smp', str(cpus),
+                   '-kernel', tools.kernel(), '-initrd', image, '-append', 'console=ttyS0 panic=-1 loglevel=3',
+                   '-nographic', '-no-reboot', '-nodefaults', '-serial', 'stdio']
+        for index, (path, writable) in enumerate(disks):
+            if not Path(path).is_file():
+                raise Failed(f'guest disks must be regular image files: {path}')
+            filename = str(Path(path).resolve()).replace(',', ',,')
+            window = (f",offset={ranges[index][0]},size={ranges[index][1]}" if ranges and index in ranges else "")
+            command += ['-drive', f'file={filename},format=raw{window},if=virtio,cache=writeback,aio=threads,'
+                                  f'readonly={"off" if writable else "on"},discard=unmap']
+        print(f'helper {name}: ' + ' '.join(f'{Path(p).name}{"" if w else "(ro)"}' for p, w in disks), flush=True)
+        with open(log, 'w') as out:
+            try:
+                result = subprocess.run([str(c) for c in command], stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                               timeout=timeout, check=False)
+            except subprocess.TimeoutExpired:
+                raise Failed(f'helper {name}: no result in {timeout} s (log {log})')
+    finally:
+        image.unlink(missing_ok=True)
     text = Path(log).read_text(errors='replace')
     if result.returncode or OK not in text.splitlines():
         tail = '\n'.join(text.splitlines()[-25:])
