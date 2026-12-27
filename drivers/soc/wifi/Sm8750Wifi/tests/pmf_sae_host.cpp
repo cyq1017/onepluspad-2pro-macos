@@ -1294,7 +1294,12 @@ static void testStaleGroupKey()
     CHECK(r.stays() && !r.count(kStaRepGroupMissed, 2));
     staKeyInstalled(r.s, true);
     missGroup(r, 200, 100);
-    CHECK(r.stays());
+    CHECK(r.stays() && !r.count(kStaRepGroupMissed, 2));
+    // the first frame decrypted under the new key may arrive with old-key frames in the same turn; none of those pre-read
+    // frames may poison g.others and turn off recovery for later missed rekeys
+    staGroupFrames(r.s, 1, 16, 2, r.now);
+    missGroup(r, 51, 100);
+    CHECK(r.s.disconnect == kStaDiscGroupKey && r.count(kStaRepGroupMissed, 2) == 1);
   }
   // a key change that reaches us late: the frames missed until the new key is in do not count, and the new key is watched
   {

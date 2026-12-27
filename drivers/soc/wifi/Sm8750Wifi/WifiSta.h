@@ -1559,19 +1559,19 @@ inline void staGroupFrames(Sta &s, uint32_t read, uint32_t missed, uint32_t keyI
   StaGroupWatch &g = s.group;
   if (s.step != kStaAssociated || !g.keyed) return;
   if (read) {
-    g.others += g.missed + missed;
+    if (g.read) g.others += g.missed + missed;
     g.missed = 0;
     g.read = true;
     return;
   }
-  if (!missed) return;
+  if (!g.read || !missed) return;
   if (!g.missed) g.since = nowMs;
   g.missed += missed;
   if (!g.said) {
     g.said = true;
     stadetail::say(s, kStaRepGroupMissed, keyIndex, 0);
   }
-  if (!g.read || g.others >= kGroupMissedFrames || g.missed < kGroupMissedFrames || nowMs - g.since < kGroupMissedMs ||
+  if (g.others >= kGroupMissedFrames || g.missed < kGroupMissedFrames || nowMs - g.since < kGroupMissedMs ||
       (s.groupLostAt && nowMs - s.groupLostAt < kGroupHoldOffMs))
     return;
   s.groupLostAt = nowMs;
