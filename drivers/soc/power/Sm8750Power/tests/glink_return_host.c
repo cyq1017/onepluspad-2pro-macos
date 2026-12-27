@@ -139,6 +139,64 @@ static void close_reopen(void)
     CHECK(deliveries==before+2 && take(&f,QCOM_GLINK_RX_DONE_W_REUSE,1)==1);
     qcom_glink_poll(&f.g);CHECK(deliveries==before+2 && take(&f,QCOM_GLINK_RX_DONE_W_REUSE,1)==0);
 }
+static unsigned count_cmd_p1(const Fixture *f, uint16_t wanted, uint16_t wanted_p1)
+{
+    unsigned found = 0;
+    uint32_t t = f->tt;
+    while (t != f->th) {
+        uint8_t h[8];
+        for (unsigned i = 0; i < 8; ++i) h[i] = f->tx[(t + i) % sizeof f->tx];
+        const uint16_t cmd = (uint16_t)(h[0] | h[1] << 8);
+        const uint16_t p1 = (uint16_t)(h[2] | h[3] << 8);
+        const uint32_t p2 = get32(h + 4);
+        if (cmd == wanted && p1 == wanted_p1) ++found;
+        uint32_t n = 8;
+        if (cmd == QCOM_GLINK_INTENT) n += 8 * p2;
+        if (cmd == QCOM_GLINK_OPEN) n = (8 + p2 + 7) & ~7u;
+        t = (t + n) % sizeof f->tx;
+    }
+    return found;
+}
+static void close_waits_for_both_tx_commands(void)
+{
+    Fixture f; QcomGlinkChannel *c = setup(&f, 1, 1);
+    const uint16_t lcid = c->lcid;
+    const unsigned kicks_before = kicks;
+    /* FULL_RESERVE (8) + BLOCKED_RESERVE (16) + 8 usable bytes = 32 bytes from wrap. */
+    f.th = sizeof f.tx - 32;
+    f.tt = 0;
+    remote(&f, QCOM_GLINK_CLOSE, 7, 0, NULL, 0);
+    qcom_glink_poll(&f.g);
+    CHECK(c->remote_open && c->up && f.rt != f.rh);
+    CHECK(f.g.tx_blocked == 1 && f.g.retry_pending && kicks == kicks_before + 1);
+    CHECK(count_cmd_p1(&f, QCOM_GLINK_READ_NOTIF, 0) == 1);
+    CHECK(count_cmd_p1(&f, QCOM_GLINK_CLOSE_ACK, 7) == 0 && count_cmd_p1(&f, QCOM_GLINK_CLOSE, lcid) == 0);
+    qcom_glink_poll(&f.g);
+    CHECK(f.g.tx_blocked == 2 && f.g.retry_pending);
+    CHECK(count_cmd_p1(&f, QCOM_GLINK_CLOSE_ACK, 7) == 0 && count_cmd_p1(&f, QCOM_GLINK_CLOSE, lcid) == 0);
+    f.tt = f.th;
+    qcom_glink_poll(&f.g);
+    CHECK(!c->remote_open && !c->up && !f.g.retry_pending && f.rt == f.rh);
+    CHECK(count_cmd_p1(&f, QCOM_GLINK_CLOSE_ACK, 7) == 1 && count_cmd_p1(&f, QCOM_GLINK_CLOSE, lcid) == 1);
+    /* Exact 16 usable bytes succeeds immediately for an open channel. */
+    Fixture f16; QcomGlinkChannel *c16 = setup(&f16, 1, 1);
+    const uint16_t lcid16 = c16->lcid;
+    f16.th = sizeof f16.tx - 40;
+    f16.tt = 0;
+    remote(&f16, QCOM_GLINK_CLOSE, 7, 0, NULL, 0);
+    qcom_glink_poll(&f16.g);
+    CHECK(!c16->remote_open && !c16->up && !f16.g.retry_pending && f16.rt == f16.rh);
+    CHECK(count_cmd_p1(&f16, QCOM_GLINK_CLOSE_ACK, 7) == 1 && count_cmd_p1(&f16, QCOM_GLINK_CLOSE, lcid16) == 1);
+    /* Exact 8 usable bytes suffices when only CLOSE_ACK is required (remote-only open). */
+    Fixture f8; QcomGlinkChannel *c8 = setup(&f8, 1, 1);
+    c8->open_sent = 2;
+    f8.th = sizeof f8.tx - 32;
+    f8.tt = 0;
+    remote(&f8, QCOM_GLINK_CLOSE, 7, 0, NULL, 0);
+    qcom_glink_poll(&f8.g);
+    CHECK(!c8->remote_open && !c8->up && !f8.g.retry_pending && f8.rt == f8.rh);
+    CHECK(count_cmd_p1(&f8, QCOM_GLINK_CLOSE_ACK, 7) == 1 && count_cmd_p1(&f8, QCOM_GLINK_CLOSE, c8->lcid) == 0);
+}
 static void shared_channel_returns(void)
 {
     Fixture f;QcomGlinkChannel *channels[3];channels[0]=setup(&f,1,1);
@@ -307,6 +365,7 @@ int main(void)
     intent_grant();
     multiple_returns();
     close_reopen();
+    close_waits_for_both_tx_commands();
     shared_channel_returns();
     pmic_channel_returns(0);pmic_channel_returns(1);
     intent_counts();dynamic_pressure(0);dynamic_pressure(16);

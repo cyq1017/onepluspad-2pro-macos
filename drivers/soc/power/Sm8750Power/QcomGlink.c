@@ -88,14 +88,18 @@ static void notify_read(QcomGlink *g)
     }
 }
 
+static int tx_wait(QcomGlink *g, uint32_t bytes)
+{
+    if (bytes <= qcom_glink_tx_avail(&g->tx)) return QcomGlinkOk;
+    g->tx_blocked++;
+    g->retry_pending = 1;
+    notify_read(g);
+    return QcomGlinkAgain;
+}
+
 static int tx(QcomGlink *g, const uint8_t *header, uint32_t header_length, const uint8_t *data, uint32_t data_length)
 {
-    if (align8(header_length + data_length) > qcom_glink_tx_avail(&g->tx)) {
-        g->tx_blocked++;
-        g->retry_pending = 1;
-        notify_read(g);
-        return QcomGlinkAgain;
-    }
+    if (tx_wait(g, align8(header_length + data_length))) return QcomGlinkAgain;
     tx_write(g, header, header_length, data, data_length);
     return QcomGlinkOk;
 }
@@ -451,8 +455,10 @@ static int receive_one(QcomGlink *g)
         if ((c = by_lcid(g, param1)) && c->open_sent == 1) c->open_acked = 1;
         break;
     case QCOM_GLINK_CLOSE:
+        c = by_rcid(g, param1);
+        if (tx_wait(g, c && c->open_sent == 1 ? 16u : 8u)) return 0;
         if (command(g, QCOM_GLINK_CLOSE_ACK, param1, 0)) return 0;
-        if ((c = by_rcid(g, param1))) {
+        if (c) {
             const int was = c->up;
             if (c->open_sent == 1 && command(g, QCOM_GLINK_CLOSE, c->lcid, 0)) return 0;
             reset_channel(g, c);
