@@ -270,6 +270,35 @@ static void invalidation() {
     assert(busy.c.wire==2);
     assert(!sm8750_contract_next(&busy.c,busy.now+6000,request));
     assert(busy.c.quarantined && busy.c.last_error==SM8750_CONTRACT_TIMEOUT);
+    // A connector change arriving during the final command-only ACK must defer commit and re-query status.
+    Ppm ackEvent; ackEvent.complete();
+    auto seqBefore=ackEvent.c.seq, genBefore=ackEvent.c.generation;
+    sm8750_contract_refresh(&ackEvent.c);
+    for(unsigned i=0; i<100 && (ackEvent.c.stage!=Sm8750ContractAck || ackEvent.c.next_stage!=Sm8750ContractCommit || ackEvent.c.wire!=2); ++i)
+        assert(ackEvent.step()>=0);
+    assert(ackEvent.c.stage==Sm8750ContractAck && ackEvent.c.next_stage==Sm8750ContractCommit && ackEvent.c.wire==2);
+    ackEvent.cciConnector=1;
+    assert(ackEvent.step()==2);
+    assert(!ackEvent.c.valid && ackEvent.c.connector_event && ackEvent.c.stage==Sm8750ContractStatus);
+    assert(ackEvent.c.seq==seqBefore && ackEvent.c.generation==genBefore+1);
+    assert(sm8750_contract_next(&ackEvent.c,ackEvent.now,request));
+    assert((sm8750_contract_u32(request+20)&255u)==0x12u);
+    // A new connector event still indicated on a combined ACK (bit 16) completion must also defer commit.
+    Ppm combinedAckEvent; combinedAckEvent.complete();
+    seqBefore=combinedAckEvent.c.seq; genBefore=combinedAckEvent.c.generation;
+    sm8750_contract_refresh(&combinedAckEvent.c);
+    for(unsigned i=0; i<100 && (combinedAckEvent.c.stage!=Sm8750ContractAck || combinedAckEvent.c.next_stage!=Sm8750ContractCommit || combinedAckEvent.c.wire!=2); ++i) {
+        if(combinedAckEvent.c.stage==Sm8750ContractVerify) combinedAckEvent.cciConnector=1;
+        assert(combinedAckEvent.step()>=0);
+    }
+    assert(combinedAckEvent.c.stage==Sm8750ContractAck && combinedAckEvent.c.next_stage==Sm8750ContractCommit && combinedAckEvent.c.wire==2);
+    assert(combinedAckEvent.c.command & ((uint64_t)1<<16));
+    combinedAckEvent.cciConnector=1; // a second event remains latched at ACK_COMPLETE
+    assert(combinedAckEvent.step()==2);
+    assert(!combinedAckEvent.c.valid && combinedAckEvent.c.connector_event && combinedAckEvent.c.stage==Sm8750ContractStatus);
+    assert(combinedAckEvent.c.seq==seqBefore && combinedAckEvent.c.generation==genBefore+2);
+    assert(sm8750_contract_next(&combinedAckEvent.c,combinedAckEvent.now,request));
+    assert((sm8750_contract_u32(request+20)&255u)==0x12u);
 }
 static void asynchronousNonPd() {
     const unsigned modes[]={1,2,4,5};
