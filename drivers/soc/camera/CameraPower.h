@@ -148,8 +148,14 @@ class Session {
   bool ownsTitan() const { return u_.titan; }   // TITAN_TOP was found collapsed and powered by this session
   void assertReset()
   {
-    if (rear_) { if (sensorConstructed_ && !ops.rearReset(false)) ++r_.offWarnings; }
-    else if (u_.pin[kPinFrontReset]) pinLevel(kPinFrontReset, false, "reset asserted");
+    if (rear_) {
+      if (sensorConstructed_) {
+        if (ops.rearReset(false)) device().resetAsserted();
+        else ++r_.offWarnings;
+      }
+    } else if (u_.pin[kPinFrontReset]) {
+      if (pinLevel(kPinFrontReset, false, "reset asserted") && sensorConstructed_) device().resetAsserted();
+    }
   }
   // One register write over the sensor's bus (level 3: its tables and controls): the 16-bit register address, then `bytes` (1..3)
   // of the value, big-endian. Only while begin()'s bus is up.

@@ -105,6 +105,7 @@ public:
         streaming = false;
         return true;
     }
+    void resetAsserted() { streaming = configured = false; }
     bool powerOff() {
         bool ok = true;
         if (streaming) { ok = io.write(board.address, 0x0100, 1, 0); streaming = false; }

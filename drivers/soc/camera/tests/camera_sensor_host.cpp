@@ -83,6 +83,18 @@ void sensorTests(Sensor sensor, const BoardSensor &board) {
         assert(!broken.clock && !broken.released);
         for (unsigned i=0;i<5;++i) assert(!broken.rails[i]);
     }
+    // After a failed stream-off followed by hardware reset, powerOff() must not write 0x0100 while held in reset.
+    Model resetAfterFail{sensor, {}, {}};
+    SmartSens<Model> stopped(resetAfterFail, board, sensor);
+    assert(stopped.powerOn() && stopped.identify() && stopped.configure() && stopped.start());
+    resetAfterFail.failAt = resetAfterFail.operations + 1;
+    assert(!stopped.stop());
+    assert(resetAfterFail.reset(board, false));
+    stopped.resetAsserted();
+    resetAfterFail.failAt = 0;
+    assert(stopped.powerOff());
+    assert(!resetAfterFail.clock && !resetAfterFail.released);
+    for (unsigned i=0;i<5;++i) assert(!resetAfterFail.rails[i]);
 }
 void ispTests() {
     // Verify canonical Bayer phase/channel/red-offset consistency across all 4 orders.
