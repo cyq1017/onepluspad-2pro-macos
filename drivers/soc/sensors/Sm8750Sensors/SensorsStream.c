@@ -284,6 +284,13 @@ void ss_from_list(SsEngine *e, const ScClient *list)
         const int read = s->attr == SC_ATTR_READ;
         const int counts = list->up && s->lookup == SC_LOOKUP_ANSWERED && s->found && (read || s->attr == SC_ATTR_GAVE_UP) &&
                            !(read && s->attrs.available == 0);
+        const SsChannel *ch = &e->ch[i];
+        const PasStream *ps = cstream_of(e, i);
+        /* A replacement SUID announced before its attributes finish reading still obsoletes the active client on this port. */
+        if (!counts && list->up && s->lookup == SC_LOOKUP_ANSWERED && s->found && ch->found && !ssc_suid_equal(&s->suid, &ch->suid) &&
+            (ps->state != PAS_OFF || ps->outstanding != PAS_ACT_NONE || ps->dirty)) {
+            close_port(e, i);
+        }
         uint32_t lowest = 0;
         for (unsigned k = 0; counts && read && k < s->attrs.rate_count; ++k)   /* positive floats order as their bits */
             if (sfx_positive(s->attrs.rates[k]) && (!lowest || s->attrs.rates[k] < lowest)) lowest = s->attrs.rates[k];

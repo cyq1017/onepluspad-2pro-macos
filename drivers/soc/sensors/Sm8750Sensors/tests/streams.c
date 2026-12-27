@@ -997,6 +997,24 @@ static void test_service(void)
     ss_service(&eng, SS_ACCEL, 1, 5);
     run(100);
     CHECK(hub[1].enables == 4 && ssc_suid_equal(&eng.ch[SS_ACCEL].suid, &other));
+    // a replacement SUID announced while its attributes are still pending (SC_ATTR_SENT) must still close the old client's port
+    const SscSuid third = {0xaa, 0xbb};
+    list.sensor[SC_ACCEL].lookup = SC_LOOKUP_ANSWERED;
+    list.sensor[SC_ACCEL].found = 1;
+    list.sensor[SC_ACCEL].suid = third;
+    list.sensor[SC_ACCEL].attr = SC_ATTR_SENT;
+    ss_from_list(&eng, &list);
+    CHECK(closes[SS_ACCEL] == 2 && !eng.ch[SS_ACCEL].open);
+    list.sensor[SC_ACCEL].attr = SC_ATTR_READ;
+    list.sensor[SC_ACCEL].attrs.available = 1;
+    ss_from_list(&eng, &list);
+    CHECK(!eng.ch[SS_ACCEL].open && ssc_suid_equal(&eng.ch[SS_ACCEL].suid, &third));
+    hub[1].enabled = 0;
+    hub[1].suid = third;
+    ss_port_opened(&eng, SS_ACCEL);
+    ss_service(&eng, SS_ACCEL, 1, 6);
+    run(100);
+    CHECK(hub[1].enables == 5 && ssc_suid_equal(&eng.ch[SS_ACCEL].suid, &third));
     // malformed and stray input is counted, never trusted
     static const uint8_t junk[] = {4, 1, 0, 0x21, 0, 3, 0, 0x02, 9, 0};
     const uint32_t m0 = eng.ch[SS_ACCEL].malformed, u0 = eng.ch[SS_ACCEL].unexpected;
@@ -1004,17 +1022,18 @@ static void test_service(void)
     ss_receive(&eng, SS_ACCEL, junk, 3);
     respond(SS_ACCEL, 0x7777, 1);                // an answer to no request of ours
     const HubEvent ev = sensor_event(pose, 2, 3, 0);
-    report(SS_ACCEL, &other, &ev, 1);            // two floats: not an acceleration
+    report(SS_ACCEL, &third, &ev, 1);            // two floats: not an acceleration
     report(SS_ACCEL, &kLight, &ev, 1);           // another sensor's report on this client
     CHECK(eng.ch[SS_ACCEL].malformed >= m0 + 3 && eng.ch[SS_ACCEL].unexpected >= u0 + 2);
     ss_receive(&eng, 7, junk, sizeof junk);      // no such stream
     // an unavailable sensor (attributes: available false) is not taken: its stream restarts without a sensor (nothing is sent, its
-    // port stays); the list's accel, kAccel again, replaces "other" while it streams: that client's port is closed as above
+    // port stays); the list's accel, kAccel again, replaces "third" while it streams: that client's port is closed as above
     list.sensor[SC_LIGHT].attrs.available = 0;
+    list.sensor[SC_ACCEL].suid = kAccel;
     const uint32_t light_sent = hub[SS_LIGHT].requests;
     ss_from_list(&eng, &list);
     run(1000);
-    CHECK(!eng.ch[SS_LIGHT].found && closes[SS_LIGHT] == 0 && closes[SS_ACCEL] == 2 && hub[SS_LIGHT].requests == light_sent);
+    CHECK(!eng.ch[SS_LIGHT].found && closes[SS_LIGHT] == 0 && closes[SS_ACCEL] == 3 && hub[SS_LIGHT].requests == light_sent);
     printf("PASS service: the level-3 list feeding both streams, generations, the service gone and back, a new default sensor, an "
            "unavailable one, junk\n");
 }
