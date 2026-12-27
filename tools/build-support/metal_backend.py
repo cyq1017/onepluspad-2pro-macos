@@ -190,11 +190,13 @@ def darwin_cross(output, sdk):
     return cross
 
 
-def builtin_shaders(compiler, library, output):
+def builtin_shaders(compiler, library, output, sanitize=False):
     """Compiled at build time by the compiler that goes into the plug-in, for the one GPU there is."""
     program, header = output / 'builtin-shaders', output / 'builtin_shaders.h'
     source = compiler.tree / 'src/freedreno/vulkan/darwin/backend/builtin_shaders.cc'
-    run('c++', compiler.compile(source, 'tu_shader.cc', output / 'builtin-shaders.o', '-std=c++20'), library, '-lz', '-lm', '-ldl', '-lpthread', '-o', program)
+    # Builders leak short-lived device stubs at exit, so check only undefined behaviour here.
+    extra = ('-fsanitize=undefined', '-fno-sanitize-recover=all') if sanitize else ()
+    run('c++', *extra, compiler.compile(source, 'tu_shader.cc', output / 'builtin-shaders.o', '-std=c++20', *extra), library, '-lz', '-lm', '-ldl', '-lpthread', '-o', program)
     text = output_of(program)
     if not header.is_file() or header.read_text() != text:
         header.write_text(text)
@@ -210,7 +212,8 @@ def build(tree, output, sdk=None, host_includes=None, jobs='6', driver_options=(
     without_kernel = 'freedreno-kmds=wsl'              # the one that adds nothing to Turnip
     host = Build(tree, output / 'build-host-compiler', [without_kernel, *checked], jobs=jobs)
     host_library = host.archive(output / 'host-compiler/libturnip.a', vulkan=False)
-    driver_options = [*driver_options, 'freedreno-kmds=darwin', f'turnip-builtin-shaders={builtin_shaders(host, host_library, output)}']
+    sanitize = any(o.startswith('b_sanitize=') and 'undefined' in o.split('=', 1)[1].split(',') for o in driver_options)
+    driver_options = [*driver_options, 'freedreno-kmds=darwin', f'turnip-builtin-shaders={builtin_shaders(host, host_library, output, sanitize=sanitize)}']
     if sdk:
         cross = darwin_cross(output, sdk)
         compiler = Build(tree, output / 'build-compiler', [without_kernel, *release], cross, jobs)

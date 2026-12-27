@@ -3,6 +3,7 @@
 // the backend's own.
 #include <cstdio>
 #include <iterator>
+#include <vector>
 #include "../nir_commands.h"
 #include "builders.h"
 #include "gpu_abi.h"
@@ -309,17 +310,16 @@ size_t printStep(struct tu_compiler &compiler, unsigned index, void (*work)(cons
 }
 
 bool printBuilders(const struct tu_compiler &compiler, uint32_t threads) {
-    unsigned count = 0;
-    size_t keys[8], sizes[8];
+    std::vector<size_t> keys, sizes;
     const bool compiled = builders::compile(compiler, threads, [&](std::span<const uint8_t> key, struct tu_shader *shader) {
-        print("adreno_builder_key", count, key);
-        keys[count] = key.size();
-        sizes[count] = print("adreno_builder", count, shader);
-        count++;
+        const size_t index = keys.size();
+        print("adreno_builder_key", unsigned(index), key);
+        keys.push_back(key.size());
+        sizes.push_back(print("adreno_builder", unsigned(index), shader));
     });
     printf("[[maybe_unused]] static const struct { const uint8_t *key; size_t keySize; const uint8_t *data; size_t size; } adreno_builders[] = {\n");
-    for (unsigned i = 0; i < count; i++)
-        printf("{adreno_builder_key_%u, %zu, adreno_builder_%u, %zu},\n", i, keys[i], i, sizes[i]);
+    for (size_t i = 0; i < keys.size(); i++)
+        printf("{adreno_builder_key_%zu, %zu, adreno_builder_%zu, %zu},\n", i, keys[i], i, sizes[i]);
     printf("};\n");
     return compiled;
 }
