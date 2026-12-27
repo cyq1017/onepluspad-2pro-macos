@@ -16,7 +16,6 @@ struct QueueTimeline {
     uint64_t completed() const { return adreno::completed(queue); }
     bool lost() const { return adreno::lost(gpu); }
     void wait(uint64_t value) const { adreno::wait(gpu, queue, value, UINT64_MAX); }
-    void submitNothing() const { adreno::submit(gpu, queue, {}, {}, {}, {}); }
 };
 
 struct Submitted {
