@@ -150,6 +150,7 @@ bool tdmPins(bool enable) {
     return true;
 }
 bool ampsProbe() {
+    identified=0;
     bool programmed=false;
     for(unsigned i=0;i<2;++i) {
         auto &b=buses[i];
