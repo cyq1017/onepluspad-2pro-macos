@@ -567,6 +567,50 @@ void testAnnexBAndAvccAndSbuf()
     assert(!options({}, {}, {16, {}}).hasSet);
     assert(!options({}, {}, {-1, {}}).hasSet);
   }
+  {
+    // Duplicate ReferenceFrameNumDriver keys inside one item or duplicate ReferenceL0 keys must not overflow references[4].
+    Plist p;
+    uint8_t b[2048];
+    const int refKey = p.string("ReferenceFrameNumDriver");
+    const int dupKeys[4] = {refKey, refKey, refKey, refKey};
+    const int dupVals[4] = {p.integer(1), p.integer(2), p.integer(3), p.integer(4)};
+    const int item0 = p.dict(dupKeys, dupVals, 4);
+    const int v5 = p.integer(1000);
+    const int item1 = p.dict(&refKey, &v5, 1);
+    const int v6 = p.integer(6);
+    const int item2 = p.dict(&refKey, &v6, 1);
+    const int items[3] = {item0, item1, item2};
+    const int topKey = p.string("ReferenceL0");
+    const int topVal = p.array(items, 3);
+    PlistView pv;
+    assert(pv.parse(b, p.write(p.dict(&topKey, &topVal, 1), b, sizeof b)));
+    FrameOptions o;
+    o.parse(pv);
+    assert(o.referenceCount == 4);
+    assert(o.references[0] == 1 && o.references[1] == 2 && o.references[2] == 3 && o.references[3] == 4);
+  }
+  {
+    Plist p;
+    uint8_t b[2048];
+    const int refKey = p.string("ReferenceFrameNumDriver");
+    int first[4], second[2];
+    for (int i = 0; i < 4; ++i) {
+      const int val = p.integer(10 + i);
+      first[i] = p.dict(&refKey, &val, 1);
+    }
+    const int s0 = p.integer(1000), s1 = p.integer(99);
+    second[0] = p.dict(&refKey, &s0, 1);
+    second[1] = p.dict(&refKey, &s1, 1);
+    const int l0Key = p.string("ReferenceL0");
+    const int topKeys[2] = {l0Key, l0Key};
+    const int topVals[2] = {p.array(first, 4), p.array(second, 2)};
+    PlistView pv;
+    assert(pv.parse(b, p.write(p.dict(topKeys, topVals, 2), b, sizeof b)));
+    FrameOptions o;
+    o.parse(pv);
+    assert(o.referenceCount == 4);
+    assert(o.references[0] == 10 && o.references[1] == 11 && o.references[2] == 12 && o.references[3] == 13);
+  }
 
   // Reject malformed Annex-B (forbidden bit set, truncated, no start code, zero capacity).
   const uint8_t badForbidden[] = {0, 0, 0, 1, 0xe5, 0x00};
