@@ -248,8 +248,10 @@ IOReturn A830Irq::attach(uint32_t intid)
     if(gpu_guard_.attached())return kIOReturnExclusiveAccess;
     /* ARCHITECTURE 3.4 S8: clear what is pending (the CP init fence of S6 left bit20) before the line is enabled. The mask
      * itself was programmed in S6 (A830Cp, 4.8 step 16). */
+    if(!gxAcquire())return kIOReturnNotReady;
     const uint32_t status=gpuRead(A8XX_RBBM_INT_0_STATUS);
     gpuWrite(A8XX_RBBM_INT_CLEAR_CMD,status|A8XX_INT_MASK);
+    gxRelease();
     __atomic_store_n(&stats_.last_status,status,__ATOMIC_RELAXED);
     const IOReturn result=gpu_guard_.attach(config_.platform,intid,false,A830IrqOffGpu,A830_IRQ_STORM_GPU,primaryTrampoline,this,
                                             maskGpu,this,false);
@@ -258,22 +260,32 @@ IOReturn A830Irq::attach(uint32_t intid)
 
 IOReturn A830Irq::setUserEnabled(bool enabled,uint32_t intid)
 {
-    if(!started_)return kIOReturnNotReady;
+    RecoveryAccess access(*this);
+    if(!access.allowed() || !started_)return kIOReturnNotReady;
     if(!enabled) {
         if(__atomic_exchange_n(&user_polled_,true,__ATOMIC_ACQ_REL))return kIOReturnSuccess;
-        gpuWrite(A8XX_RBBM_INT_0_MASK,0);
         const IOReturn result=gpu_guard_.suspend();
+        if(gxAcquire()) {gpuWrite(A8XX_RBBM_INT_0_MASK,0);gxRelease();}
         return result;
     }
     if(__atomic_load_n(&polled_,__ATOMIC_ACQUIRE) || gpu_guard_.off())return kIOReturnNotReady;
-    const bool wasPolled=__atomic_exchange_n(&user_polled_,false,__ATOMIC_ACQ_REL);
-    if(!gpu_guard_.attached())return attach(intid);
-    if(!wasPolled)return kIOReturnSuccess;
+    if(!gpu_guard_.attached()) {
+        const IOReturn result=attach(intid);
+        if(result==kIOReturnSuccess)__atomic_store_n(&user_polled_,false,__ATOMIC_RELEASE);
+        return result;
+    }
+    if(!__atomic_load_n(&user_polled_,__ATOMIC_ACQUIRE))return kIOReturnSuccess;
+    if(!gxAcquire())return kIOReturnNotReady;
     const uint32_t status=gpuRead(A8XX_RBBM_INT_0_STATUS);
     gpuWrite(A8XX_RBBM_INT_CLEAR_CMD,status);
-    const IOReturn result=gpu_guard_.resume();
-    if(result==kIOReturnSuccess)gpuWrite(A8XX_RBBM_INT_0_MASK,A8XX_INT_MASK);
-    else __atomic_store_n(&user_polled_,true,__ATOMIC_RELEASE);
+    gpuWrite(A8XX_RBBM_INT_0_MASK,A8XX_INT_MASK);
+    gxRelease();
+    __atomic_store_n(&user_polled_,false,__ATOMIC_RELEASE);
+    const IOReturn result=access.allowed()?gpu_guard_.resume():kIOReturnNotReady;
+    if(result!=kIOReturnSuccess) {
+        __atomic_store_n(&user_polled_,true,__ATOMIC_RELEASE);
+        if(gxAcquire()) {gpuWrite(A8XX_RBBM_INT_0_MASK,0);gxRelease();}
+    }
     return result;
 }
 

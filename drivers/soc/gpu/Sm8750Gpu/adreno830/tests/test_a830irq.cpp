@@ -93,8 +93,10 @@ bool touched(const std::vector<FakeAccess> &log,uint32_t dword,bool write)
 
 /* Platform tables for "export missing" and "attach refused". */
 IOReturn refuseAttach(uint32_t,bool,void (*)(void *),void *,uint32_t *,uint64_t *) {return kIOReturnNoResources;}
+IOReturn refuseEnable(uint32_t) {return kIOReturnNoResources;}
 const A830IrqPlatform kNoDisable={armcpu_spi_attach,nullptr,nullptr,armcpu_spi_count};
 const A830IrqPlatform kRefuse={refuseAttach,armcpu_spi_disable,armcpu_spi_enable,armcpu_spi_count};
+const A830IrqPlatform kRefuseEnable={armcpu_spi_attach,armcpu_spi_disable,refuseEnable,armcpu_spi_count};
 const A830IrqPlatform kNoAttach={nullptr,nullptr,nullptr,nullptr};
 
 void attachClearsAndWires()
@@ -502,6 +504,116 @@ void runtimeControl()
     EXPECT(gGic.enabled(kGpuIntid) && r->gpu.maskNow()==A8XX_INT_MASK && !r->irq.polled());
 }
 
+void runtimeControlIfpcAndRecovery()
+{
+    const uint32_t keepalive=A830_GMU_REG_BYTE(A8XX_GMUCX_PWR_COL_KEEPALIVE);
+    const uint32_t fence=A830_GMU_REG_BYTE(A8XX_GMUAO_AHB_FENCE_CTRL);
+
+    // 1. IFPC enabled + GX on: attach, disable, and already-attached re-enable wrap GX MMIO with KEEPALIVE 1 -> 0.
+    {
+        Rig *r=fresh(true,nullptr,false,true);
+        r->irq.setIfpc(true);
+        EXPECT(r->irq.setUserEnabled(true,kGpuIntid)==kIOReturnSuccess && gGic.enabled(kGpuIntid) && !r->irq.polled());
+        {
+            std::lock_guard<std::mutex> g(r->gmu.m);
+            EXPECT(r->gmu.writes.size()==2 && r->gmu.writes[0].dword==keepalive && r->gmu.writes[0].value==1 &&
+                   r->gmu.writes[1].dword==keepalive && r->gmu.writes[1].value==0);
+            r->gmu.writes.clear();
+        }
+        EXPECT(r->irq.setUserEnabled(false,kGpuIntid)==kIOReturnSuccess && !gGic.enabled(kGpuIntid) && r->irq.polled());
+        {
+            std::lock_guard<std::mutex> g(r->gmu.m);
+            EXPECT(r->gmu.writes.size()==2 && r->gmu.writes[0].dword==keepalive && r->gmu.writes[0].value==1 &&
+                   r->gmu.writes[1].dword==keepalive && r->gmu.writes[1].value==0);
+            r->gmu.writes.clear();
+        }
+        // Already-attached re-enable (false -> true) also wraps status/clear/mask with KEEPALIVE 1 -> 0.
+        EXPECT(r->irq.setUserEnabled(true,kGpuIntid)==kIOReturnSuccess && gGic.enabled(kGpuIntid) && !r->irq.polled());
+        EXPECT(r->gpu.maskNow()==A8XX_INT_MASK);
+        {
+            std::lock_guard<std::mutex> g(r->gmu.m);
+            EXPECT(r->gmu.writes.size()==2 && r->gmu.writes[0].dword==keepalive && r->gmu.writes[0].value==1 &&
+                   r->gmu.writes[1].dword==keepalive && r->gmu.writes[1].value==0);
+            r->gmu.writes.clear();
+        }
+        // 2. Closed AHB fence on attached re-enable: returns kIOReturnNotReady, 0 GX accesses, keeps polled().
+        EXPECT(r->irq.setUserEnabled(false,kGpuIntid)==kIOReturnSuccess && r->irq.polled());
+        r->gmu.set(fence,1);
+        const uint64_t before=r->gpu.accessCount();
+        EXPECT(r->irq.setUserEnabled(true,kGpuIntid)==kIOReturnNotReady);
+        EXPECT(r->gpu.accessCount()==before && r->irq.polled() && !gGic.enabled(kGpuIntid));
+        EXPECT(r->gmu.get(keepalive)==0);
+        r->gmu.set(fence,0);
+    }
+    // 3. GX off with user_polled_ == false: both disable and re-enable touch 0 GX registers and emit 0 KEEPALIVE writes.
+    {
+        Rig *r=fresh(true,nullptr,false,true);
+        EXPECT(r->irq.attach(kGpuIntid)==kIOReturnSuccess);
+        r->irq.setIfpc(true);
+        EXPECT(r->irq.quiesce(true)==kIOReturnSuccess);
+        {
+            std::lock_guard<std::mutex> g(r->gmu.m);
+            r->gmu.writes.clear();
+        }
+        const uint64_t offAccesses=r->gpu.accessCount();
+        EXPECT(!r->irq.polled());
+        EXPECT(r->irq.setUserEnabled(false,kGpuIntid)==kIOReturnSuccess);
+        EXPECT(r->irq.setUserEnabled(true,kGpuIntid)==kIOReturnNotReady);
+        EXPECT(r->gpu.accessCount()==offAccesses && r->irq.polled() && !gGic.enabled(kGpuIntid));
+        {
+            std::lock_guard<std::mutex> g(r->gmu.m);
+            for(const auto &w:r->gmu.writes) EXPECT(w.dword!=keepalive);
+        }
+    }
+    // 4. Recovery quiesced: setUserEnabled() returns kIOReturnNotReady without touching GX or GIC.
+    {
+        Rig *r=fresh();
+        EXPECT(r->irq.attach(kGpuIntid)==kIOReturnSuccess);
+        EXPECT(r->irq.quiesceForRecovery()==kIOReturnSuccess);
+        const uint64_t before=r->gpu.accessCount();
+        const unsigned enables=gGic.enables,disables=gGic.disables;
+        EXPECT(r->irq.setUserEnabled(false,kGpuIntid)==kIOReturnNotReady);
+        EXPECT(r->irq.setUserEnabled(true,kGpuIntid)==kIOReturnNotReady);
+        EXPECT(r->gpu.accessCount()==before && !gGic.enabled(kGpuIntid));
+        EXPECT(gGic.enables==enables && gGic.disables==disables);
+    }
+    // 5. Failed attach() from setUserEnabled(true) (both closed fence and platform refusal) keeps polled() == true.
+    {
+        Rig *r=fresh(true,nullptr,false,true);
+        r->irq.setIfpc(true);
+        EXPECT(r->irq.setUserEnabled(false,kGpuIntid)==kIOReturnSuccess && r->irq.polled());
+        r->gmu.set(fence,1);
+        const uint64_t before=r->gpu.accessCount();
+        EXPECT(r->irq.setUserEnabled(true,kGpuIntid)==kIOReturnNotReady);
+        EXPECT(r->gpu.accessCount()==before && r->irq.polled() && !gGic.enabled(kGpuIntid) && r->gmu.get(keepalive)==0);
+    }
+    {
+        Rig *r=fresh(true,&kRefuse,false,true);
+        r->irq.setIfpc(true);
+        EXPECT(r->irq.setUserEnabled(false,kGpuIntid)==kIOReturnSuccess && r->irq.polled());
+        EXPECT(r->irq.setUserEnabled(true,kGpuIntid)==kIOReturnNoResources);
+        EXPECT(r->irq.polled() && !gGic.enabled(kGpuIntid) && r->gmu.get(keepalive)==0);
+    }
+    // 6. resume() failure rolls back user_polled_ = true and re-masks RBBM_INT_0_MASK = 0 under KEEPALIVE.
+    {
+        Rig *r=fresh(true,&kRefuseEnable,false,true);
+        EXPECT(r->irq.attach(kGpuIntid)==kIOReturnSuccess);
+        r->irq.setIfpc(true);
+        EXPECT(r->irq.setUserEnabled(false,kGpuIntid)==kIOReturnSuccess && r->irq.polled());
+        {
+            std::lock_guard<std::mutex> g(r->gmu.m);
+            r->gmu.writes.clear();
+        }
+        EXPECT(r->irq.setUserEnabled(true,kGpuIntid)==kIOReturnNoResources);
+        EXPECT(r->irq.polled() && r->gpu.maskNow()==0 && !gGic.enabled(kGpuIntid));
+        {
+            std::lock_guard<std::mutex> g(r->gmu.m);
+            EXPECT(r->gmu.writes.size()==4 && r->gmu.writes[0].value==1 && r->gmu.writes[1].value==0 &&
+                   r->gmu.writes[2].value==1 && r->gmu.writes[3].value==0);
+        }
+    }
+}
+
 void mmioDirect()
 {
     uint32_t window[4]={1,2,3,4};
@@ -516,6 +628,7 @@ int main()
 {
     HostManualCalls(true);
     runtimeControl();
+    runtimeControlIfpcAndRecovery();
     mmioDirect();
     attachClearsAndWires();
     attachFailures();
