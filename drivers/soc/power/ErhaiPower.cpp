@@ -950,6 +950,7 @@ static void worker(void *, wait_result_t) {
             IOLockLock(runtime.lock);
         }
         bool plugged = false;
+        bool woke = false;
         if (!runtime.count && !runtime.wake) {
             uint64_t deadline;
             unsigned delay = !ready ? 1000 : session.contract.stage != Sm8750ContractIdle ? 100 : 1000;
@@ -969,6 +970,7 @@ static void worker(void *, wait_result_t) {
                 IOLockSleepDeadline(runtime.lock, &runtime.wake, deadline, THREAD_UNINT);
             }
             if (const uint64_t slept = sleptMs()) {
+                woke = true;
                 session.model.wake(slept);
                 Sm8750ChargeContract &c = session.contract;
                 if (ready && c.quarantined) {
@@ -983,6 +985,7 @@ static void worker(void *, wait_result_t) {
         }
         runtime.wake = false;
         IOLockUnlock(runtime.lock);
+        if (woke) erhaipower::wake();
         // A charger plugged in asleep woke the tablet, maybe with its cover closed: no sleep before charge() has decided about it.
         if (plugged) keepAwake(true);
         if (dropped) number("DroppedMessages", dropped);

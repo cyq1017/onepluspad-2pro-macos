@@ -8,4 +8,5 @@ namespace erhaipower {
 bool publish(IOService *owner, const PbmState &battery, const Sm8750ChargeContract &contract,
              const ChargeView &view, uint64_t now);
 void invalidate();
+void wake();
 }

@@ -182,6 +182,47 @@ int main() {
     valid = dynamic_cast<const OSBoolean *>(published->psProperty("TelemetryValid"));
     assert(valid && valid->getValue() == true && published->statusUpdates == staleBase + 2);
 
+    // invalidate() must clear reserve settle latch so a negotiating charger gets a fresh 30 s window.
+    view.online = true;
+    low.value[PbmUsbOnline] = 1;
+    low.value[PbmStatus] = 1;
+    low.value[PbmCurrent] = 1500000;
+    low.value[PbmCapacity] = 200;
+    low.value[PbmChargeCounter] = 240000;
+    assert(publish(&owner, low, contract, view, 110000));
+    assert(published->externalConnected() && !published->atCriticalLevel());
+    assert(publish(&owner, low, contract, view, 140000));
+    assert(!published->externalConnected() && published->atCriticalLevel());
+    const unsigned emergBefore = getPMRootDomain()->emergencies;
+    invalidate();
+    assert(publish(&owner, low, contract, view, 140100));
+    assert(published->externalConnected() && !published->atCriticalLevel());
+    assert(getPMRootDomain()->emergencies == emergBefore);
+    assert(publish(&owner, low, contract, view, 170099));
+    assert(published->externalConnected() && !published->atCriticalLevel());
+    assert(publish(&owner, low, contract, view, 170100));
+    assert(!published->externalConnected() && published->atCriticalLevel());
+    assert(getPMRootDomain()->emergencies == emergBefore + 1);
+
+    // wake() must likewise clear reserve settle latch while keeping offline <= 2% immediately critical.
+    const unsigned wakeBase = published->statusUpdates;
+    erhaipower::wake();
+    assert(publish(&owner, low, contract, view, 170200));
+    assert(published->externalConnected() && !published->atCriticalLevel());
+    assert(published->statusUpdates == wakeBase + 1);
+    assert(getPMRootDomain()->emergencies == emergBefore + 1);
+    assert(publish(&owner, low, contract, view, 200199));
+    assert(published->externalConnected() && !published->atCriticalLevel());
+    assert(publish(&owner, low, contract, view, 200200));
+    assert(!published->externalConnected() && published->atCriticalLevel());
+    assert(getPMRootDomain()->emergencies == emergBefore + 2);
+    erhaipower::wake();
+    view.online = false;
+    low.value[PbmUsbOnline] = 0;
+    assert(publish(&owner, low, contract, view, 200300));
+    assert(!published->externalConnected() && published->atCriticalLevel());
+    assert(getPMRootDomain()->emergencies == emergBefore + 3);
+
     puts("PowerSource: ChargerData NotChargingReason is 64-bit, resets on release/stale, and announces at bounded rate");
     return 0;
 }

@@ -139,6 +139,9 @@ public:
 class IOPMPowerSource : public IOService {
     std::map<std::string, OSObject *> psProperties_;
     bool charging_ = false;
+    bool external_ = false;
+    bool warn_ = false;
+    bool critical_ = false;
 public:
     unsigned statusUpdates = 0;
     ~IOPMPowerSource() override {
@@ -156,12 +159,15 @@ public:
         return found == psProperties_.end() ? nullptr : found->second;
     }
     void setBatteryInstalled(bool) {}
-    void setExternalConnected(bool) {}
+    void setExternalConnected(bool value) { external_ = value; }
+    bool externalConnected() const { return external_; }
     void setExternalChargeCapable(bool) {}
     void setIsCharging(bool value) { charging_ = value; }
     bool isCharging() const { return charging_; }
-    void setAtWarnLevel(bool) {}
-    void setAtCriticalLevel(bool) {}
+    void setAtWarnLevel(bool value) { warn_ = value; }
+    bool atWarnLevel() const { return warn_; }
+    void setAtCriticalLevel(bool value) { critical_ = value; }
+    bool atCriticalLevel() const { return critical_; }
     void setCurrentCapacity(unsigned) {}
     void setMaxCapacity(unsigned) {}
     void setVoltage(int) {}
@@ -173,7 +179,10 @@ public:
 
 class IOPMrootDomain : public OSObject {
 public:
-    void receivePowerNotification(unsigned) {}
+    unsigned emergencies = 0;
+    void receivePowerNotification(unsigned event) {
+        if (event == 32) ++emergencies;
+    }
 };
 
 inline IOPMrootDomain *getPMRootDomain() {
