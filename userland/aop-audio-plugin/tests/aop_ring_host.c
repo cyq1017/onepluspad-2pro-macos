@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-#include "AopRingBuffer.h"
+#include "ErhaiAOPAudioPlugin.m"
 #include "AudioTiming.h"
 #include <math.h>
 #include <stdio.h>
@@ -121,6 +121,19 @@ int main(void) {
           drained == ERHAI_AOP_MAX_DECIM_BATCH && drained == 2560u);
     check("full-ring drain monoCount matches ring writePos delta",
           (uint64_t)drained == (ring.writePos - wpBefore));
+
+    // 9. One tick per ns, early enough that time zero would still look recent.
+    const uint64_t wp = ERHAI_AOP_SAMPLE_RATE;
+    const uint64_t live = wp - kLiveLookbackFrames;
+    const uint64_t hit = 2000000000ULL;
+    check("recent hit keeps pre-roll at frame zero",
+          erhai_aop_read_anchor(wp, true, hit, 0, hit + 1, hit) == 0);
+    check("no hit uses live audio",
+          erhai_aop_read_anchor(wp, true, 0, 0, hit + 1, 0) == live);
+    check("expired hit uses live audio",
+          erhai_aop_read_anchor(wp, true, hit, 0, hit + kPastDataValidityNs, hit) == live);
+    check("recent hit keeps a nonzero anchor",
+          erhai_aop_read_anchor(wp, true, hit, 1, hit + 1, hit) == 1);
 
     if (failures) return EXIT_FAILURE;
     printf("aop ring buffer: ok\n");
