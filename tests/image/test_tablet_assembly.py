@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import signal
 import sys
 import tempfile
 import threading
@@ -169,13 +170,21 @@ class LocalJob(unittest.TestCase):
             def run(command, **options):
                 calls.append(command)
                 return mock.Mock(returncode=0)
+
+            popen = apfs_vm.subprocess.Popen
+
+            def launch(command, **options):
+                calls.append(command)
+                return popen(['sh', '-c', 'echo out; echo err >&2'], **options)
+
             log = Path(folder) / 'job.log'
             with mock.patch.object(Path, 'is_dir', return_value=True), \
                     mock.patch.object(apfs_vm.subprocess, 'check_output', check_output), \
+                    mock.patch.object(apfs_vm.subprocess, 'Popen', launch), \
                     mock.patch.object(apfs_vm.subprocess, 'run', run):
                 text = apfs_vm.job(tools, 'scan', 'mount /dev/vda /m\ncat /dev/vdb > /dev/vdab\n',
                                    [('disk', False), ('out', True)], log, ranges={0: (1 << 20, 1 << 30)})
-            self.assertIn(apfs_vm.OK, text.splitlines())
+            self.assertEqual(text.splitlines(), ['out', 'err', apfs_vm.OK])
             self.assertEqual(calls[0], ['losetup', '--find', '--show', '--read-only', '--offset', str(1 << 20),
                                         '--sizelimit', str(1 << 30), 'disk'])
             self.assertEqual(calls[1], ['losetup', '--find', '--show', 'out'])
@@ -183,6 +192,71 @@ class LocalJob(unittest.TestCase):
                              'mkdir -p /m\nmount /dev/loop7 /m\ncat /dev/loop8 > /dev/vdab\n')
             self.assertEqual(calls[-2:], [['losetup', '--detach', '/dev/loop8'], ['losetup', '--detach', '/dev/loop7']])
 
+    def test_timeout_stops_writer_before_detach(self):
+        with tempfile.TemporaryDirectory() as folder:
+            tools = apfs_vm.Local(folder, 'apfs.ko', folder)
+            log = Path(folder) / 'job.log'
+            script = 'trap "" TERM; echo ready; sleep 3; echo FAILED'
+            popen, killpg = apfs_vm.subprocess.Popen, os.killpg
+            read_fd, write_fd = os.pipe()
+            signals = []
+            leader = None
+
+            def launch(command, **options):
+                nonlocal leader
+                self.assertEqual(command[0], 'unshare')
+                options['stdout'] = writer
+                # The writer inherits stdout but subprocess closes the leader's extra descriptors.
+                spawn = 'import subprocess, sys; subprocess.run(sys.argv[1:])'
+                leader = popen([sys.executable, '-c', spawn, 'sh', '-c', script], **options)
+                writer.close()
+                self.assertEqual(reader.readline(), b'ready\n')  # The writer now ignores TERM.
+                os.set_blocking(read_fd, False)
+                return leader
+
+            def signal_group(pgid, sig):
+                self.assertEqual(pgid, leader.pid)
+                if sig:
+                    self.assertIsNone(leader.returncode, 'signalled a reaped leader')
+                    signals.append(sig)
+                killpg(pgid, sig)
+
+            def detach(command, **options):
+                self.assertIsNotNone(leader.returncode)
+                self.assertEqual(reader.read(), b'', 'writer still alive or completed naturally at detach')
+
+            with os.fdopen(read_fd, 'rb', buffering=0) as reader, os.fdopen(write_fd, 'wb') as writer, \
+                    mock.patch.object(Path, 'is_dir', return_value=True), \
+                    mock.patch.object(apfs_vm.subprocess, 'check_output', return_value='/dev/loop7\n'), \
+                    mock.patch.object(apfs_vm.subprocess, 'Popen', launch), \
+                    mock.patch.object(apfs_vm.subprocess, 'run', side_effect=detach) as run, \
+                    mock.patch.object(os, 'killpg', signal_group):
+                with self.assertRaisesRegex(apfs_vm.Failed, 'no result in 0 s'):
+                    apfs_vm.job(tools, 'write', script, [('disk', True)], log, timeout=0)
+                run.assert_called_once_with(['losetup', '--detach', '/dev/loop7'], check=False)
+                self.assertEqual(signals, [signal.SIGTERM, signal.SIGKILL])
+
+    def test_timeout_leaves_loops_attached_if_leader_or_group_persists(self):
+        for stuck in ('leader', 'group'):
+            with self.subTest(stuck=stuck), tempfile.TemporaryDirectory() as folder, \
+                    mock.patch.object(Path, 'is_dir', return_value=True), \
+                    mock.patch.object(apfs_vm.subprocess, 'check_output', return_value='/dev/loop7\n'), \
+                    mock.patch.object(apfs_vm.subprocess, 'Popen') as popen, \
+                    mock.patch.object(apfs_vm.subprocess, 'run') as run, \
+                    mock.patch.object(os, 'killpg') as killpg, mock.patch.object(apfs_vm, 'time') as clock:
+                tools = apfs_vm.Local(folder, 'apfs.ko', folder)
+                leader = popen.return_value
+                leader.returncode = None
+                expired = apfs_vm.subprocess.TimeoutExpired('unshare', 0)
+                leader.wait.side_effect = [expired, expired if stuck == 'leader' else -signal.SIGKILL]
+                clock.monotonic.side_effect = [0, 1]  # The group still exists at the post-KILL deadline.
+                with self.assertRaisesRegex(apfs_vm.Failed, 'leaving /dev/loop7 attached'):
+                    apfs_vm.job(tools, 'write', 'true', [('disk', True)], Path(folder) / 'job.log', timeout=0)
+                run.assert_not_called()
+                clock.sleep.assert_called_once_with(1)
+                self.assertEqual(leader.wait.call_args_list, [mock.call(timeout=0), mock.call(timeout=1)])
+                if stuck == 'group':
+                    self.assertEqual(killpg.call_args, mock.call(leader.pid, 0))
 
 
 class ScratchReuse(unittest.TestCase):

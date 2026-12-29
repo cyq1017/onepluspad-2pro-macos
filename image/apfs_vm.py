@@ -20,13 +20,19 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
+import time
 import tomllib
+from contextlib import suppress
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 LOCK = HERE.parent / 'pins/image-tools.lock.toml'
 OK = 'APFS-JOB-OK'
+# TERM grace from CPython 3.14 multiprocessing/managers.py:503,684-689. As in systemd v257
+# src/shutdown/shutdown.c:450-454, reuse the same interval after KILL. Expiry never authorises detach.
+LOCAL_SHUTDOWN_TIMEOUT = 1
 
 
 class Failed(Exception):
@@ -274,12 +280,33 @@ def job(tools, name, script, disks, log, memory_mib=4096, cpus=4, timeout=7200, 
     return text
 
 
+def _kill_local_group(process):
+    """The unreaped leader reserves the group ID until the last terminating signal."""
+    pgid = process.pid
+    with suppress(ProcessLookupError):
+        os.killpg(pgid, signal.SIGKILL)
+    deadline = time.monotonic() + LOCAL_SHUTDOWN_TIMEOUT
+    process.wait(timeout=LOCAL_SHUTDOWN_TIMEOUT)
+    while True:
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return
+        except PermissionError:
+            pass  # An exiting group can briefly report EPERM on macOS.
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(process.args, LOCAL_SHUTDOWN_TIMEOUT)
+        time.sleep(min(remaining, 0.05))  # CPython 3.14 subprocess.py:2077 caps wait polling at 50 ms.
+
+
 def local_job(tools, name, script, disks, log, timeout, ranges):
     """job on this Linux: each /dev/vdX of SCRIPT becomes a loop device of the disk, and the script runs in a mount namespace
     of its own, so a mount it leaves behind goes with it."""
     if not Path('/sys/module/apfs').is_dir():
         run(['insmod', tools.module()])
     loops = []
+    result = None
     print(f'local {name}: ' + ' '.join(f'{Path(p).name}{"" if w else "(ro)"}' for p, w in disks), flush=True)
     try:
         for index, (path, writable) in enumerate(disks):
@@ -290,14 +317,26 @@ def local_job(tools, name, script, disks, log, timeout, ranges):
         body = re.sub(r'/dev/vd([a-z])\b', lambda m: loops[ord(m[1]) - ord('a')], script)
         path = tools.work / f'{name}.sh'
         path.write_text('mkdir -p /m\n' + body)
+        shell = [shutil.which('busybox'), 'sh'] if shutil.which('busybox') else ['sh']   # the guest's shell
+        command = ['unshare', '--mount', '--propagation', 'private', *shell, '-e', str(path)]
         with open(log, 'w') as out:
+            result = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                      cwd='/', start_new_session=True)
             try:
-                shell = [shutil.which('busybox'), 'sh'] if shutil.which('busybox') else ['sh']   # the guest's shell
-                result = subprocess.run(['unshare', '--mount', '--propagation', 'private', *shell, '-e', str(path)],
-                                        stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, timeout=timeout, cwd='/')
+                result.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
+                with suppress(ProcessLookupError):
+                    os.killpg(result.pid, signal.SIGTERM)
+                    # The shell may exit before its pipeline. Keep it unreaped throughout the grace period.
+                    time.sleep(LOCAL_SHUTDOWN_TIMEOUT)
                 raise Failed(f'local {name}: no result in {timeout} s (log {log})')
     finally:
+        if result is not None and result.returncode is None:
+            try:
+                _kill_local_group(result)
+            except (OSError, subprocess.TimeoutExpired) as error:
+                raise Failed(f'local {name}: cannot confirm exit of process group {result.pid}, '
+                             f'leaving {", ".join(loops)} attached (log {log})') from error
         for loop in reversed(loops):
             subprocess.run(['losetup', '--detach', loop], check=False)
     text = Path(log).read_text(errors='replace')
