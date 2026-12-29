@@ -352,6 +352,33 @@ static void testSlumberAfterFailure()
     CHECK(power.stats().entries==entries+1 && power.phase()==A830PowerSlumber);
 }
 
+static void testRecoveryAccounting()
+{
+    constexpr uint64_t Ms=1000000ull;
+    GovernedDesk g;
+    const auto &ns=g.dcvs.stats().levelNs;
+    gOps.during=[](const std::string &op) {if(op=="gmuStart")gEnv.now+=3*Ms;};
+
+    // Failed slumber leaves the GPU down both before and during the restart.
+    gOps.fail["rsccSleep"]=kIOReturnTimeout;
+    CHECK(g.power.enterSlumber(A830SlumberFull)==kIOReturnTimeout);
+    CHECK(g.power.phase()==A830PowerRecovering && g.recovery.pending());
+    gEnv.now+=7*Ms;
+    g.dcvs.serviceTick(gEnv.now);
+    CHECK(g.power.phase()==A830PowerActive && ns[0]==10*Ms && ns[1]==0);
+
+    // A reported HFI fault leaves the GPU active until recovery starts.
+    const uint8_t level=g.dcvs.level();
+    g.recovery.report(A830FaultHfi,0);
+    gOps.fail["gmuStart"]=kIOReturnTimeout;
+    gEnv.now+=5*Ms;
+    g.dcvs.serviceTick(gEnv.now);
+    CHECK(g.recovery.lost() && ns[level]==5*Ms && ns[0]==13*Ms);
+    gEnv.now+=2*Ms;
+    g.dcvs.serviceTick(gEnv.now);
+    CHECK(ns[level]==5*Ms && ns[0]==15*Ms);
+}
+
 static void testInputPrewakeAndBoost()
 {
     constexpr uint64_t Ms=1000000ull;
@@ -388,20 +415,25 @@ static void testInputPrewakeAndBoost()
     CHECK(dcvs.level()==1);
 
     // 2. Quiet past idleMs: enters full slumber; slumber must not schedule 16 ms touch polling.
+    const uint64_t activeBefore=dcvs.stats().levelNs[1];
     gEnv.now+=600*Ms;
     dcvs.serviceTick(gEnv.now);
+    CHECK(power.phase()==A830PowerSlumber);
+    CHECK(dcvs.stats().levelNs[1]==activeBefore+600*Ms && dcvs.stats().levelNs[0]==0);
     gEnv.now+=600*Ms;
     next=dcvs.serviceTick(gEnv.now);
     CHECK(power.phase()==A830PowerSlumber);
     CHECK(next>=gEnv.now+500*Ms);
 
     // 3. Input while asleep: sm8750_gpu_input_boost wakes DCVS and pre-wakes GPU at 734 MHz before any Metal submit.
+    const uint64_t asleepBefore=dcvs.stats().levelNs[0],lowBefore=dcvs.stats().levelNs[1];
     const uint32_t wakesSlumber=gEnv.wakes;
     sm8750_gpu_input_boost();
     CHECK(gEnv.wakes==wakesSlumber+1);
     gEnv.now+=1*Ms;
     dcvs.serviceTick(gEnv.now);
     CHECK(power.phase()==A830PowerActive && dcvs.khz(dcvs.level())==734000);
+    CHECK(dcvs.stats().levelNs[0]==asleepBefore+Ms && dcvs.stats().levelNs[1]==lowBefore);
 
     // 4. Thermal/external ceiling still dominates touch boost.
     adreno830_dcvs_set_ceiling(525000);
@@ -418,6 +450,7 @@ int main()
     testVoteFailures();
     testSuspendFailures();
     testSlumberAfterFailure();
+    testRecoveryAccounting();
     testThermalVoteRounding();
     testWaitedWork();
     testDisplayedFrames();
