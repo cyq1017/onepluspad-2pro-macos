@@ -32,6 +32,7 @@ import config as menu_config  # noqa: E402
 import identity  # noqa: E402
 import main  # noqa: E402
 import sensors  # noqa: E402
+import tablet  # noqa: E402
 from layout import (  # noqa: E402
     ALIGN,
     CFG,
@@ -3044,6 +3045,39 @@ class Acceptance(unittest.TestCase):
 
 
 class Models(unittest.TestCase):
+    def test_tablet_menu_uses_the_product_unless_kept(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            app = tablet.TabletInstaller('install', layout='android-macos', work=root,
+                                         fastboot=types.SimpleNamespace(variable=lambda name: SERIAL))
+            app.environment = 'EFI/erhai-installer/1.0.0-0123abcd'
+            app.state = dict(debug_channel=False)
+            for model, projects, title in (('opd2415', ['24976'], 'OnePlus Pad 3'),
+                                           ('opd2409', ['24926'], 'OnePlus Pad 2 Pro'),
+                                           ('opd2409', None, 'OPPO Pad 4 Pro')):
+                with self.subTest(model=model, projects=projects):
+                    app.model = VARIANTS[model]
+                    app.product = product(app.model, projects)
+                    app.write_menu(root)
+                    text = (root / main.MENU).read_text()
+                    menu = menu_config.parse_unixnu_toml(text)
+                    self.assertEqual(menu['title'], title)
+                    self.assertEqual(menu['systems'], ('macos', 'android'))
+                    self.assertEqual(menu_config.installer_directory(text), app.environment)
+                    self.assertFalse(menu_config.debug_channel(text))
+
+            kept = root / 'kept.toml'
+            custom = menu_config.generate_unixnu_toml(('macos', 'android'), title='My tablet', default='android')
+            kept.write_text(menu_config.set_debug_channel(custom, True))
+            app.state['debug_channel'] = True
+            app.write_menu(root, kept)
+            text = (root / main.MENU).read_text()
+            menu = menu_config.parse_unixnu_toml(text)
+            self.assertEqual(menu['title'], 'My tablet')
+            self.assertEqual(menu['default'], 'android')
+            self.assertTrue(menu_config.debug_channel(text))
+            self.assertEqual(menu_config.installer_directory(text), app.environment)
+
     def test_gpt_geometry_names_the_model(self):
         for model, super_last in MODEL_SUPER_LAST.items():
             with self.subTest(model=model):
