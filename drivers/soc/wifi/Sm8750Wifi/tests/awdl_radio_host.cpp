@@ -683,13 +683,14 @@ static void testAwdlRx()
           put32(det + 4, (uint32_t(mb >> 32) & 0xffu) | (kDpRbmSw1 << 8) | (c << 12));
           put32(det + kDpLinkMsduInfoAt, msdus[s].second);
         }
-        uint8_t *ent = errors.va + errors.ours * errors.entryWords * 4;
+        const uint32_t head = httdetail::slotOf(errors, *errors.head);
+        uint8_t *ent = errors.va + head * errors.entryWords * 4;
         std::memset(ent, 0, errors.entryWords * 4);
         const uint64_t lb = dp.linkBus + uint64_t(lid) * kDpLinkDescBytes;
         put32(ent + 0, uint32_t(lb));
         put32(ent + 4, (uint32_t(lb >> 32) & 0xffu) | (kDpRbmIdleDescDev0 << 8) | (lid << 12));
         put32(ent + kDpEntrInfo1At, kDpEntrPushRouting);
-        *errors.head = ((errors.ours + 1u) % errors.entries) * errors.entryWords;
+        *errors.head = ((head + 1u) % errors.entries) * errors.entryWords;
         *dp.linkReturn.theirs = dp.linkReturn.ours * dp.linkReturn.words;
         *rx.ring[kHttRefill].tail = rx.ring[kHttRefill].ours * rx.ring[kHttRefill].entryWords;
       };
@@ -703,6 +704,93 @@ static void testAwdlRx()
         put32(e + 16, msduFlags);
         *dp.reo.theirs = ((head + 1u) % dp.reo.entries) * dp.reo.words;
       };
+
+      // Only sub0 has rx_mpdu_start. An orphan after LAST or in another errDst entry must not inherit it.
+      AwdlRxFilter filter;
+      filter.enabled = true;
+      macCopy(filter.selfMac, staSelf);
+      auto prepAwdlSub = [&](uint32_t c, bool first, bool last, uint8_t tag, uint16_t extraInfo5 = 0u) {
+        prepAmsduSub(c, first, last, first ? kRxMpduCoreAddrValid : 0u, staSelf, srcMac, kAwdlDefaultBssid,
+                     0x0088u, first ? 7u : 0u, 3u, 0u, extraInfo5, 0u, 0u, kAwdlSnapAndDataBytes + 1u);
+        uint8_t *b = rx.refillVa[c];
+        put32(b + kRxDescInfo11, kRxDecap8023 << kRxDescDecapShift);
+        put32(b + kRxDescPpduTsLo, tag);
+        uint8_t *frame = b + kRxDescBytes;
+        macCopy(frame, staSelf);
+        macCopy(frame + 6, srcMac);
+        std::memcpy(frame + 14, kAwdlAppleSnap, sizeof(kAwdlAppleSnap));
+        uint8_t *data = frame + 14 + sizeof(kAwdlAppleSnap);
+        data[0] = 0x03u;
+        data[1] = 0x04u;
+        data[6] = 0x86u;
+        data[7] = 0xddu;
+        data[kAwdlDataHdrBytes] = tag;
+      };
+      for (bool errDst : {false, true}) {
+        uint32_t delivered = 0;
+        auto receive = [&](DpRxKind kind, const DpRxMeta &meta, const uint8_t *frame, uint32_t len) {
+          assert(kind == kDpRxOther && meta.fromErrDst == errDst);
+          awdlForEachRxData(meta, frame, len, filter, [&](const AwdlRxData &view) {
+            ++delivered;
+            assert(meta.peerId == 7u && meta.ppduTs == delivered);
+            assert(view.payloadLen == 1u && view.payload[0] == delivered);
+          });
+        };
+        prepAwdlSub(64u, true, false, 1u);
+        prepAwdlSub(65u, false, true, 2u);
+        prepAwdlSub(66u, false, true, 3u);
+        if (errDst) {
+          enqueueErrLink(64u, {{64u, kDpMsduFirst}, {65u, kDpMsduLast}, {66u, kDpMsduLast}});
+          assert(dpPollEx(dp, io, receive, true) == 1u);
+        } else {
+          pushReo(64u, kDpMsduFirst);
+          assert(dpPollEx(dp, io, receive, true) == 1u && delivered == 1u && !dp.rxAmsduActive);
+          pushReo(65u, kDpMsduLast);
+          pushReo(66u, kDpMsduLast);
+          assert(dpPollEx(dp, io, receive, true) == 2u);
+        }
+        assert(delivered == 2u);
+        if (errDst) {
+          prepAwdlSub(67u, true, false, 3u);
+          prepAwdlSub(68u, false, true, 4u);
+          enqueueErrLink(65u, {{67u, kDpMsduFirst}});
+          enqueueErrLink(66u, {{68u, kDpMsduLast}});
+          assert(dpPollEx(dp, io, receive, true) == 2u && delivered == 3u);
+        } else {
+          prepAwdlSub(67u, true, false, 3u);
+          prepAwdlSub(68u, false, false, 4u);
+          prepAwdlSub(69u, false, true, 5u);
+          put16(rx.refillVa[68u] + kRxDescInfo7, kRxDescAmsduParserErr);
+          pushReo(67u, kDpMsduFirst);
+          pushReo(68u, 0u);
+          pushReo(69u, kDpMsduLast);
+          assert(dpPollEx(dp, io, receive, true) == 3u && delivered == 3u);
+        }
+
+        // FromDS in sub1's msdu_end still disqualifies it despite sub0's valid AWDL header.
+        prepAwdlSub(84u, true, false, 4u);
+        prepAwdlSub(85u, false, true, 5u, kRxDescInfo5FromDs);
+        if (errDst) {
+          enqueueErrLink(67u, {{84u, kDpMsduFirst}, {85u, kDpMsduLast}});
+          assert(dpPollEx(dp, io, receive, true) == 1u && delivered == 4u);
+        } else {
+          pushReo(84u, kDpMsduFirst);
+          pushReo(85u, kDpMsduLast);
+          assert(dpPollEx(dp, io, receive, true) == 2u && delivered == 4u);
+
+          // A split MSDU interrupts the active aggregate before the next complete subframe.
+          prepAwdlSub(86u, true, false, 5u);
+          prepAwdlSub(87u, false, false, 6u);
+          prepAwdlSub(88u, false, false, 7u);
+          prepAwdlSub(89u, false, true, 8u);
+          pushReo(86u, kDpMsduFirst);
+          assert(dpPollEx(dp, io, receive, true) == 1u && delivered == 5u && dp.rxAwdlAmsdu.active);
+          pushReo(87u, kDpMsduContinuation);
+          pushReo(88u, 0u);
+          pushReo(89u, kDpMsduLast);
+          assert(dpPollEx(dp, io, receive, true) == 3u && delivered == 5u && !dp.rxAwdlAmsdu.active);
+        }
+      }
 
       // (f2.1) 3-subframe encrypted AP->STA A-MSDU on kHttErrDst: sub1/sub2 have mpduInfo4=0 and poisoned stale
       // addr1/2/3/fctrl/peerId/tid -> all 3 inherit sub0's DpMpduMeta and pass dpAllowEn0Frame.
