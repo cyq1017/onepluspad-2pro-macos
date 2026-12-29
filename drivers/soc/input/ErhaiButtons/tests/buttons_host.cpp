@@ -342,8 +342,15 @@ static void testKeyCombo()
       CHECK(r.screenshots == std::vector<uint64_t>{(release < 1300 ? release : 1300) + kLate} && r.reports.empty() && r.asks.empty());
     }
   }
+  // Releasing power must not restart the near key's debounce, even when the overlap is shorter than kDebounceMs.
+  for (uint64_t near : {1060, 1090, 1100, 1110}) {
+    const KeyRun r = run({1000, 1120}, {near, near + 120});
+    CHECK(r.screenshots == std::vector<uint64_t>{1120 + kLate} && r.asks.empty() && r.reports.empty());
+  }
+  KeyRun r = run({1000, 1120}, {1100, 1120});   // a 20 ms bounce leaves power alone
+  CHECK(r.screenshots.empty() && r.asks.size() == 1 && r.reports.empty());
   // Further apart each key does its own work. The near one is late by the delay only when it is the first.
-  KeyRun r = run({1160, 1360}, {1000, 1360});
+  r = run({1160, 1360}, {1000, 1360});
   CHECK(r.screenshots.empty() && r.asks.size() == 1);
   CHECK((r.reports == Reports{{1000 + kLate + kCombineKeyDelayMs, kKeyNearVolume}, {1360 + kLate, 0}}));
   r = run({1000, 1360}, {1160, 1360});

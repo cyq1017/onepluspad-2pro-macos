@@ -64,27 +64,30 @@ struct VolumeKeys {
 // that reads as held when it is not) is reported only after it has been up once.
 struct Debounce {
   uint8_t candidate = 0, stable = 0, armed = 0;
-  bool primed = false, settled = false;   // settled: `stable` holds a debounced state
-  uint64_t since = 0;
+  bool primed = false;
+  uint64_t since[3]{};   // one per physical key, in report bit order
 
   // Returns the keys to report as down after the sample taken at `ms` (milliseconds, any origin).
   uint8_t update(bool valid, uint8_t keys, uint64_t ms)
   {
     if (!valid) return uint8_t(stable & armed);
     keys &= kKeysAll;
-    if (!primed || keys != candidate || ms < since) {
-      candidate = keys;
-      since = ms;
-      primed = true;
-    } else if (ms - since >= kDebounceMs) {
-      stable = candidate;
-      settled = true;
+    uint8_t bit = 1;
+    for (uint64_t &start : since) {
+      if (!primed || ((keys ^ candidate) & bit) || ms < start) {
+        start = ms;
+      } else if (ms - start >= kDebounceMs) {
+        stable = uint8_t((stable & ~bit) | (keys & bit));
+        if (!(keys & bit)) armed |= bit;
+      }
+      bit <<= 1;
     }
-    if (settled) armed |= uint8_t(~stable & kKeysAll);
+    candidate = keys;
+    primed = true;
     return uint8_t(stable & armed);
   }
   // A key reads down, is held down, or a change is being debounced: sample every kPollMs.
-  bool busy() const { return candidate || stable || !settled; }
+  bool busy() const { return candidate || stable || armed != kKeysAll; }
 };
 
 // After a sample: how long to wait for the next one, unless an interrupt ends it. again: a report is still to be delivered.
