@@ -27,7 +27,11 @@ struct Firmware {
   std::condition_variable event;
   uint32_t sequence = 0, session = 0;
   int error = 0;
-  std::vector<uint64_t> submitted, ready;   // decoded without a picture to show
+  std::vector<uint64_t> submitted;
+  struct Output { uint64_t token; uint32_t index; bool visible = false; };
+  std::vector<Output> ready;
+  IOMemoryDescriptor raw;
+  bool rawBusy = false;   // The one RAW slot is unavailable while queued or on loan.
   void change(const std::function<void()> &f)
   {
     { std::lock_guard<std::mutex> l(lock); f(); ++sequence; }
@@ -96,7 +100,7 @@ struct Guest {
   }
   void waitRequests(size_t n) { wait([&] { return requests.size() == n; }); }
   // The oldest request, as VideoToolbox's receive thread takes it: a Demt completes its frame, then goes the answer.
-  void answer()
+  void answer(uint32_t expectedType = 0, int64_t expectedFrame = 0)
   {
     std::vector<uint8_t> m;
     Header h;
@@ -105,10 +109,12 @@ struct Guest {
       m = requests.front();
       requests.erase(requests.begin());
       assert(header(m.data(), uint32_t(m.size()), h));
+      int64_t frame = 0;
+      assert(paramS64(m.data(), uint32_t(m.size()), cc(",frm"), frame));
+      if (expectedType) assert(h.type == expectedType && frame == expectedFrame);
       if (h.type == cc("Demt")) {
-        int64_t frame = 0;
         int32_t error = 0, info = 0;
-        assert(paramS64(m.data(), uint32_t(m.size()), cc(",frm"), frame) && inFlight.erase(frame) == 1);
+        assert(inFlight.erase(frame) == 1);
         paramS32(m.data(), uint32_t(m.size()), cc(",err"), error);
         paramS32(m.data(), uint32_t(m.size()), cc(",inf"), info);
         completed[frame] = {error, info};
@@ -199,13 +205,53 @@ void completionInFlight()
   Guest g;
   g.start();
   g.decode(1, 3);
-  firmware.change([] { firmware.ready.push_back(1); });
+  firmware.change([] { firmware.ready.push_back({1, ~0u}); });
   g.waitRequests(1);
   g.sendInvalidate();
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
   assert(!g.invalidated());
   assert(g.invalidateAnswer() == 0);
   assert(g.completed.size() == 1 && g.completed[1] == kDropped);
+}
+
+// A hidden AV1 frame returns the internal RAW queued after Dbuf was refused.
+void emptyRawAfterRefusedDbuf()
+{
+  Guest g;
+  g.start();
+  g.decode(1);
+  g.waitRequests(1);
+  g.answer(cc("Dbuf"), 1);
+  firmware.change([] { firmware.ready.push_back({1, 0}); });
+  g.waitRequests(1);
+  g.answer(cc("Demt"), 1);
+  assert(g.completed[1] == kDropped);
+  g.decode(2);
+  g.waitRequests(1);
+  g.answer(cc("Dbuf"), 2);
+  g.sendInvalidate();
+  assert(g.invalidateAnswer() == 0);
+}
+
+// The copy consumes its own Dbuf even when the next frame is already waiting for a RAW.
+void visibleRawAfterRefusedDbuf()
+{
+  Guest g;
+  g.start();
+  g.decode(1);
+  g.waitRequests(1);
+  g.answer(cc("Dbuf"), 1);
+  g.decode(2);
+  firmware.change([] { firmware.ready.push_back({1, 0, true}); });
+  g.waitRequests(1);
+  g.answer(cc("Dbuf"), 1);
+  g.waitRequests(1);
+  g.answer(cc("Demt"), 1);
+  assert(g.completed[1] == kFailed);
+  g.waitRequests(1);
+  g.answer(cc("Dbuf"), 2);
+  g.sendInvalidate();
+  assert(g.invalidateAnswer() == 0);
 }
 
 // The fifth dfrm's reply is held back until an earlier frame has completed: the caller's thread is still inside it. A decoder
@@ -270,6 +316,7 @@ int sm8750_video_native_open(uint32_t *session)
   std::lock_guard<std::mutex> l(firmware.lock);
   assert(!firmware.session);
   firmware.error = 0;
+  firmware.rawBusy = false;
   firmware.submitted.clear();
   firmware.ready.clear();
   *session = firmware.session = 1;
@@ -287,14 +334,19 @@ int sm8750_video_native_poll(uint32_t, sm8750video::native::Frame *frame)
   std::lock_guard<std::mutex> l(firmware.lock);
   if (firmware.error) return firmware.error;
   if (frame->hasFrame() || firmware.ready.empty() || firmware.submitted.empty()) return 1;
-  frame->noOutput = true;
-  frame->token = firmware.ready.front();
+  const auto &output = firmware.ready.front();
+  if (output.index != ~0u && !firmware.rawBusy) return 1;
+  frame->memory = output.index == ~0u ? nullptr : &firmware.raw;
+  frame->noOutput = !output.visible;
+  frame->token = output.token;
+  frame->index = output.index;
   firmware.ready.erase(firmware.ready.begin());
   return 0;
 }
 int sm8750_video_native_frame_release(uint32_t, sm8750video::native::Frame *frame) { *frame = {}; return 0; }
-int sm8750_video_native_frame_release_ext(uint32_t, sm8750video::native::Frame *frame, uint32_t, int, bool)
+int sm8750_video_native_frame_release_ext(uint32_t, sm8750video::native::Frame *frame, uint32_t, int, bool requeue)
 {
+  if (frame->index != ~0u) firmware.rawBusy = requeue;
   *frame = {};
   return 0;
 }
@@ -302,8 +354,8 @@ bool sm8750_video_native_layout(uint32_t, sm8750video::native::Layout *out) { *o
 bool sm8750_video_native_zerocopy_init(uint32_t) { return true; }
 int sm8750_video_native_zerocopy_bind(uint32_t, IOMemoryDescriptor *, uint64_t, uint32_t, uint32_t *, int *) { return 1; }
 void sm8750_video_native_zerocopy_release_inflight(uint32_t, int) {}
-int sm8750_video_native_raw_free_index(uint32_t) { return 0; }
-int sm8750_video_native_raw_requeue(uint32_t, uint32_t, uint32_t, int) { return 0; }
+int sm8750_video_native_raw_free_index(uint32_t) { return firmware.rawBusy ? -1 : 0; }
+int sm8750_video_native_raw_requeue(uint32_t, uint32_t, uint32_t, int) { firmware.rawBusy = true; return 0; }
 void sm8750_video_native_cancel(uint32_t) {}
 int sm8750_video_native_close(uint32_t)
 {
@@ -331,6 +383,8 @@ int main()
 {
   framesInFirmware();
   completionInFlight();
+  emptyRawAfterRefusedDbuf();
+  visibleRawAfterRefusedDbuf();
   heldAdmission(false);
   heldAdmission(true);
   nothingInFlight();

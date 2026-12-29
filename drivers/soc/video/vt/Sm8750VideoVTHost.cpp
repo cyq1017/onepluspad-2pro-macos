@@ -468,9 +468,10 @@ void worker(void *arg,wait_result_t){
             if((zr.direct&&zr.slot!=s->frame.zeroCopySlot)||(!zr.direct&&s->frame.zeroCopySlot>=0)){failure(s,75,kBadData);break;}
             nextIova=zr.direct?zr.iova:0;nextSlot=zr.direct?zr.slot:-1;requeue=true;
           }else if(s->frame.zeroCopySlot>=0){failure(s,75,kBadData);break;}
+          const bool remainsQueued=s->frame.index==~0u||requeue; // ~0u returns only the token, no RAW.
           const int released=sm8750_video_native_frame_release_ext(s->native,&s->frame,nextIova,nextSlot,requeue);
           if(released){failure(s,74,released);break;}
-          if(!(flags&2)&&!s->tiles&&s->frameDbufSent[fIdx])++s->spareSurfaces;
+          if(remainsQueued&&!(flags&2)&&!s->tiles&&s->frameDbufSent[fIdx])++s->spareSurfaces;
           if(s->tiles)emitTile(s,unsigned(fIdx),0,false);else emitFrame(s,0);
         }else if(s->frame.index<sm8750video::stream::Raws&&s->zcRaw[s->frame.index].active){
           auto &zr=s->zcRaw[s->frame.index];
@@ -509,25 +510,7 @@ void worker(void *arg,wait_result_t){
           emitTile(s,unsigned(fIdx),ok?0:kDecodeError,ok);
         }else{
           if(s->frame.zeroCopySlot>=0){failure(s,75,kBadData);break;}
-          uint64_t dbufTok=s->currentToken;
-          IOLockLock(s->lock);
-          if(fIdx>=0&&!s->frameDbufSent[fIdx]){
-            s->frameDbufSent[fIdx]=true;
-          }else{
-            int bestIdx=-1;uint64_t bestSerial=UINT64_MAX;
-            for(unsigned i=0;i<sm8750video::stream::Credits;++i){
-              const auto &lf=s->frames.frames[i];
-              if((lf.phase==sm8750video::stream::Phase::Queued||lf.phase==sm8750video::stream::Phase::SyncQueued||
-                  lf.phase==sm8750video::stream::Phase::Submitted)&&
-                 !(lf.flags&2)&&!s->frameDbufSent[i]&&!s->inputs[i].dropNoOutput&&lf.serial<bestSerial){
-                bestSerial=lf.serial;bestIdx=int(i);
-              }
-            }
-            if(bestIdx>=0){s->frameDbufSent[bestIdx]=true;dbufTok=s->frames.frames[bestIdx].token;}
-            else{dbufTok=s->currentToken;++s->spareSurfaces;}
-          }
-          IOLockUnlock(s->lock);
-          sendDbuf(s,dbufTok);
+          sendDbuf(s, s->currentToken);
         }
       }
     }
