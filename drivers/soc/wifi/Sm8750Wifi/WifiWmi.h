@@ -794,7 +794,7 @@ inline void wmiParseRsn(ScanSecurity &out, const uint8_t *body, uint32_t bytes)
   else out.mgmtCipher = 0xff;
 }
 
-inline bool wmiParseBeacon(ScanEntry &out, const uint8_t *frame, uint32_t length, bool &isProbe)
+inline bool wmiParseBeacon(ScanEntry &out, const uint8_t *frame, uint32_t length, bool &isProbe, bool *complete = nullptr)
 {
   if (!frame || length < kDot11HeaderBytes + kDot11BeaconFixedBytes) return false;
   const uint32_t control = frame[0];
@@ -805,6 +805,7 @@ inline bool wmiParseBeacon(ScanEntry &out, const uint8_t *frame, uint32_t length
   for (unsigned i = 0; i < 6; ++i) out.bssid[i] = frame[16 + i];   // the third address
   out.beaconInterval = uint16_t(frame[kDot11HeaderBytes + 8] | frame[kDot11HeaderBytes + 9] << 8);
   out.capability = uint16_t(frame[kDot11HeaderBytes + 10] | frame[kDot11HeaderBytes + 11] << 8);
+  bool shortRsn = false;
   uint32_t at = kDot11HeaderBytes + kDot11BeaconFixedBytes;
   while (at + 2 <= length) {
     const uint32_t id = frame[at], bytes = frame[at + 1];
@@ -840,6 +841,8 @@ inline bool wmiParseBeacon(ScanEntry &out, const uint8_t *frame, uint32_t length
         for (uint32_t i = 0; i < 2 + bytes; ++i) out.rsnElement[i] = frame[at + i];
         out.rsnElementLength = uint8_t(2 + bytes);
       }
+    } else if (id == kDot11ElementRsn) {
+      shortRsn = true;   // even the version is incomplete
     } else if (id == kDot11ElementRsnxe) {
       // IEEE 802.11-2020 §9.4.2.241: low 4 bits of octet 0 encode (field length - 1).
       if (out.rsnxeLength || out.rsnxeMalformed || bytes < 1 || 2 + bytes > sizeof out.rsnxe ||
@@ -881,6 +884,7 @@ inline bool wmiParseBeacon(ScanEntry &out, const uint8_t *frame, uint32_t length
     }
     at += 2 + bytes;
   }
+  if (complete) *complete = at == length && !shortRsn;
   return true;
 }
 
@@ -907,8 +911,8 @@ inline ScanEntry *scanAdd(ScanList &list, const WmiMgmtRx &rx)
     return nullptr;
   }
   ScanEntry found;
-  bool isProbe = false;
-  if (!wmiParseBeacon(found, rx.frame, rx.bytes, isProbe)) {
+  bool isProbe = false, complete = false;
+  if (!wmiParseBeacon(found, rx.frame, rx.bytes, isProbe, &complete)) {
     ++list.ignored;
     return nullptr;
   }
@@ -936,7 +940,8 @@ inline ScanEntry *scanAdd(ScanList &list, const WmiMgmtRx &rx)
     // If an access point reuses the same BSSID for a different non-hidden SSID,
     // replace the entry wholesale so stale SSID, security, RSN, DTIM, and PHY
     // elements cannot leak across the reconfigured BSS.
-    if (have.ssidLength && !have.hidden && found.ssidLength && !found.hidden) {
+    const bool bothNamed = have.ssidLength && !have.hidden && found.ssidLength && !found.hidden;
+    if (bothNamed) {
       bool sameSsid = have.ssidLength == found.ssidLength;
       for (unsigned k = 0; sameSsid && k < found.ssidLength; ++k) sameSsid = have.ssidRaw[k] == found.ssidRaw[k];
       if (!sameSsid) {
@@ -969,15 +974,19 @@ inline ScanEntry *scanAdd(ScanList &list, const WmiMgmtRx &rx)
     }
     have.capability = found.capability;
     have.ht = have.ht || found.ht;
-    if (found.security.rsn || found.security.wpa1) have.security = found.security;
-    if (found.rsnElementLength) {
+    // Only a complete beacon for the same visible SSID can retire the cached security by omission.
+    const bool openCandidate = bothNamed && !isProbe && complete && !(found.capability & kDot11CapPrivacy) &&
+                               !found.security.rsn && !found.security.wpa1;
+    const bool openBeacon = openCandidate && !found.rsnxeMalformed;
+    if (found.security.rsn || found.security.wpa1 || openBeacon) have.security = found.security;
+    if (found.rsnElementLength || openBeacon) {
       have.rsnElementLength = found.rsnElementLength;
       for (unsigned k = 0; k < sizeof have.rsnElement; ++k) have.rsnElement[k] = found.rsnElement[k];
       have.rsnxeMalformed = found.rsnxeMalformed;
-      have.rsnxeLength = found.rsnxeMalformed ? 0 : found.rsnxeLength;
+      have.rsnxeLength = openBeacon || found.rsnxeMalformed ? 0 : found.rsnxeLength;
       for (unsigned k = 0; k < sizeof have.rsnxe; ++k)
         have.rsnxe[k] = have.rsnxeLength ? found.rsnxe[k] : 0;
-    } else if (found.rsnxeMalformed) {
+    } else if (found.rsnxeMalformed && !openCandidate) {
       have.rsnxeLength = 0;
       have.rsnxeMalformed = true;
       for (unsigned k = 0; k < sizeof have.rsnxe; ++k) have.rsnxe[k] = 0;

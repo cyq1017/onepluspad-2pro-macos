@@ -2150,11 +2150,48 @@ static void testScanAddRenameAndHidden()
         3, 1, 36,
         5, 4, 0, 3, 0, 0,   // TIM (DTIM period = 3)
         48, 20, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 2, 0, 0,
+        kDot11ElementRsnxe, 1, kRsnxeSaeH2e,
     };
     const auto fOld = buildFrame(wpa2Ies);
     ScanEntry *e = scanAdd(list, makeRx(fOld, -40));
     CHECK(e && list.count == 1 && e->ssidLength == 6 && std::memcmp(e->ssidRaw, "OldNet", 6) == 0);
-    CHECK(e->security.rsn && e->rsnElementLength > 0 && e->dtimPeriod == 3);
+    CHECK(e->security.rsn && e->rsnElementLength > 0 && e->rsnxeLength == 3 && e->dtimPeriod == 3);
+
+    // Only a complete named beacon can establish that OldNet has become open.
+    const std::vector<uint8_t> oldOpen = {0, 6, 'O', 'l', 'd', 'N', 'e', 't', 3, 1, 36};
+    const ScanEntry cached = *e;
+    const auto checkSecured = [&](const std::vector<uint8_t> &frame) {
+      const ScanEntry *kept = scanAdd(list, makeRx(frame));
+      CHECK(kept == e && e->security.rsn && e->security.akm == (1u << kRsnAkmPsk) &&
+            e->security.pairwise == (1u << kRsnCipherCcmp));
+      CHECK(e->rsnElementLength == cached.rsnElementLength &&
+            std::memcmp(e->rsnElement, cached.rsnElement, cached.rsnElementLength) == 0);
+      CHECK(!e->rsnxeMalformed && e->rsnxeLength == cached.rsnxeLength &&
+            std::memcmp(e->rsnxe, cached.rsnxe, cached.rsnxeLength) == 0);
+    };
+    checkSecured(buildFrame(oldOpen, kDot11SubtypeProbeResponse, kDot11CapEss));
+    checkSecured(buildFrame({0, 0}, kDot11SubtypeBeacon, kDot11CapEss));
+    checkSecured(buildFrame(oldOpen));   // privacy still set
+    auto partial = buildFrame(oldOpen, kDot11SubtypeBeacon, kDot11CapEss);
+    partial.push_back(kDot11ElementRsn);
+    checkSecured(partial);   // missing length
+    partial.push_back(1);
+    checkSecured(partial);   // missing body
+    partial.push_back(1);
+    checkSecured(partial);   // incomplete RSN version
+
+    const auto fOpen = buildFrame(oldOpen, kDot11SubtypeBeacon, kDot11CapEss);
+    auto badRsnxe = fOpen;
+    badRsnxe.insert(badRsnxe.end(), {kDot11ElementRsnxe, 1, 0x21});   // two capability bytes declared, one present
+    checkSecured(badRsnxe);
+
+    CHECK(scanAdd(list, makeRx(fOpen)) == e && list.count == 1 && !(e->capability & kDot11CapPrivacy));
+    CHECK(!e->security.rsn && !e->security.wpa1 && !e->security.akm && !e->security.pairwise);
+    CHECK(!e->rsnElementLength && !e->rsnxeLength && !e->rsnxeMalformed);
+    CHECK(!e->rsnElement[0] && !e->rsnxe[0]);
+
+    checkSecured(fOld);
+    CHECK(e->capability & kDot11CapPrivacy);
 
     const std::vector<uint8_t> openIes = {0, 6, 'N', 'e', 'w', 'N', 'e', 't', 3, 1, 36};
     const auto fNew = buildFrame(openIes, kDot11SubtypeBeacon, 0x01);
