@@ -95,8 +95,11 @@ int main(void) {
     assert(!fat_open(&v, "image/test.bin", &f)); assert(fat_read(&v, &f, 0, out, sizeof out) == FatDamaged); assert(!escaped);
     fixture(); put16(45056+26, 600); assert(!fat_mount_prefix(&v, disk_size, image_read, NULL));
     assert(!fat_open(&v, "image/test.bin", &f)); assert(fat_read(&v, &f, 0, out, 1) == FatDamaged); assert(!escaped);
-    fixture(); put16(4102, 3); put32(45056+28, 64u*1024*1024); assert(!fat_mount_prefix(&v, disk_size, image_read, NULL));
+    /* A two-cluster cycle reaches the walk limit, but a short read must catch a self-loop immediately. */
+    fixture(); put16(4104, 3); put32(45056+28, 64u*1024*1024); assert(!fat_mount_prefix(&v, disk_size, image_read, NULL));
     assert(!fat_open(&v, "image/test.bin", &f)); assert(fat_read(&v, &f, disk_size, out, 1) == FatDamaged); assert(!escaped);
+    fixture(); put16(4102, 3); assert(!fat_mount_prefix(&v, disk_size, image_read, NULL));
+    assert(!fat_open(&v, "image/test.bin", &f)); assert(fat_read(&v, &f, 0, out, sizeof out) == FatDamaged); assert(!escaped);
     fixture(); assert(fat_mount_prefix(&v, 45056, image_read, NULL) == FatNotFat);
     assert(fat_mount_prefix(&v, 45056+16383, image_read, NULL) == FatNotFat);
     fixture(); put16(22, 3000); put32(32, 100000); put16(19, 0);

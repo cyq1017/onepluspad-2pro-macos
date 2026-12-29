@@ -82,7 +82,7 @@ static int next_cluster(FatVolume *v, uint32_t cluster, uint32_t *next)
     }
     const uint8_t *e = v->sector + at % v->sector_bytes;
     *next = v->fat32 ? le32(e) & 0x0fffffff : le16(e);
-    return FatOk;
+    return *next == cluster ? FatDamaged : FatOk;
 }
 
 static uint8_t upper(char c) {return (uint8_t)(c >= 'a' && c <= 'z' ? c - 32 : c);}
