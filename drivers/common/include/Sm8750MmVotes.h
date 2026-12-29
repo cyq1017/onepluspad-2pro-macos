@@ -32,7 +32,7 @@
 //            and y the maximum of the needs' x/y, commit set; off = commit only) and is sent when it differs from what was sent, or
 //            when nothing was sent yet and some client needs the resource (a resource never voted by us is not voted only to say
 //            "nothing": the boot's vote stays until a client needs it). All the changed resources go in one transaction. A failed
-//            transaction leaves the client's needs as they were before the call (and sent[] unchanged): the words describe what
+//            update leaves the client's needs, shared floors and sent[] unchanged: the words describe what
 //            DRV-2 was last told, successfully.
 //   one user the vote is exactly what that client alone would send: its need with its floor, only what changes, nothing for a
 //            resource it never needed (the rule Sm8750Video's VideoRpmh.h had before this helper).
@@ -229,9 +229,8 @@ static inline int sm8750_mm_votes_update(Sm8750MmVotes *v, uint32_t mask, const 
     for (unsigned r = 0; r < SM8750_MM_RESOURCES; ++r) {
         before[r] = sm8750_mm_load(&w[sm8750_mm_need_index(r, v->client)]);
         if (mask & (1u << r)) sm8750_mm_store(&w[sm8750_mm_need_index(r, v->client)], need[r]);
-        if ((mask & (1u << r)) && r != SM8750_MM_MM1 && v->floor[r] > sm8750_mm_load(&w[SM8750_MM_FLOOR0 + r]))
-            sm8750_mm_store(&w[SM8750_MM_FLOOR0 + r], v->floor[r]);
     }
+    uint32_t raisedFloor[SM8750_MM_RESOURCES] = {0, 0, 0};
     const uint32_t valid = sm8750_mm_load(&w[SM8750_MM_SENT_VALID]);
     for (unsigned r = 0; r < SM8750_MM_RESOURCES && !rc; ++r) {
         if (!(mask & (1u << r))) continue;
@@ -251,7 +250,8 @@ static inline int sm8750_mm_votes_update(Sm8750MmVotes *v, uint32_t mask, const 
         if (r == SM8750_MM_MM1) {
             vote = level = sm8750_mm_bcm_vote(needs, SM8750_MM_CLIENTS);
         } else {
-            const uint32_t floor = sm8750_mm_load(&w[SM8750_MM_FLOOR0 + r]);
+            uint32_t floor = sm8750_mm_load(&w[SM8750_MM_FLOOR0 + r]);
+            if (v->floor[r] > floor) floor = raisedFloor[r] = v->floor[r];
             vote = highest > floor ? highest : floor;
             if (v->ops->arc_level(v->ops->context, r, vote, &level)) rc = Sm8750MmNoLevel;
         }
@@ -287,6 +287,9 @@ static inline int sm8750_mm_votes_update(Sm8750MmVotes *v, uint32_t mask, const 
         sm8750_mm_store(&w[SM8750_MM_LAST_ERROR], (uint32_t)rc);
         v->failed++;
         v->error = rc;
+    } else {
+        for (unsigned r = 0; r < SM8750_MM_RESOURCES; ++r)
+            if (raisedFloor[r]) sm8750_mm_store(&w[SM8750_MM_FLOOR0 + r], raisedFloor[r]);
     }
     sm8750_mm_store(&w[SM8750_MM_UPDATES], sm8750_mm_load(&w[SM8750_MM_UPDATES]) + 1);
     v->updates++;

@@ -275,15 +275,24 @@ static void testFailures()
   // A refused transaction: the words as they were, nothing recorded as sent; the retry sends.
   d.failNext = 1;
   CHECK(sm8750_mm_votes_rails(&camera.v, kVlvlLowSvs, kVlvlLowSvs) == Sm8750MmSend);
+  CHECK(words[sm8750_mm_floor_index(SM8750_MM_MMCX)] == 0);
   CHECK(words[sm8750_mm_need_index(SM8750_MM_MXC, SM8750_MM_CAMERA)] == 0 && words[SM8750_MM_SENT_VALID] == 0 && d.log.empty());
   CHECK(words[SM8750_MM_LAST_ERROR] == uint32_t(Sm8750MmSend) && camera.v.failed == 1 && lock == 0);
   // After a failure that never sent, a release sends nothing (nothing of ours is held).
   CHECK(sm8750_mm_votes_rails(&camera.v, 0, 0) == 0 && d.log.empty());
+  CHECK(words[sm8750_mm_floor_index(SM8750_MM_MMCX)] == kVlvlNomL1);
   CHECK(sm8750_mm_votes_rails(&camera.v, kVlvlLowSvs, kVlvlLowSvs) == 0 && d.log.size() == 1 && d.log[0].size() == 2);
   // A failed release keeps the need (and the vote): the next release retries.
   d.failNext = 1;
   CHECK(sm8750_mm_votes_rails(&camera.v, 0, 0) == Sm8750MmSend && words[sm8750_mm_need_index(SM8750_MM_MXC, SM8750_MM_CAMERA)] == kVlvlLowSvs);
   CHECK(sm8750_mm_votes_rails(&camera.v, 0, 0) == 0 && d.held[kMxcAddr] == 0);
+  // A rejected video floor must not prevent the camera from releasing MXC.
+  CHECK(sm8750_mm_votes_rails(&camera.v, kVlvlLowSvs, 0) == 0);
+  video.v.floor[SM8750_MM_MMCX] = 0x400;
+  CHECK(sm8750_mm_votes_rails(&video.v, kVlvlSvs, kVlvlLowSvs) == Sm8750MmNoLevel);
+  CHECK(words[sm8750_mm_floor_index(SM8750_MM_MMCX)] == kVlvlNomL1);
+  CHECK(sm8750_mm_votes_rails(&camera.v, 0, 0) == 0 && d.held[kMxcAddr] == 0);
+  video.v.floor[SM8750_MM_MMCX] = kVlvlNomL1;
   // No level reaches the need: nothing sent, the needs unchanged.
   const size_t n = d.log.size();
   CHECK(sm8750_mm_votes_rails(&video.v, 0x400, kVlvlLowSvs) == Sm8750MmNoLevel && d.log.size() == n);
