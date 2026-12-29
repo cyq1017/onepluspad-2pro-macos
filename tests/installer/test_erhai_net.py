@@ -2,8 +2,11 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """erhai-net against a stand-in for wpa_supplicant's control socket, which answers each request at its sender's address,
 and its check that names resolve after the lease."""
+import contextlib
 import importlib.machinery
 import importlib.util
+import io
+import json
 import os
 from pathlib import Path
 import socket
@@ -42,6 +45,20 @@ class ControlSocket(unittest.TestCase):
             self.assertEqual(wpa.status(), {'wpa_state': 'COMPLETED', 'ssid': 'home', 'ip_address': '10.0.0.2'})
             thread.join(5)
             server.close()
+
+    def test_scan_preserves_trailing_space_in_last_ssid(self):
+        net = load()
+        with mock.patch.object(net, 'CTRL'), mock.patch.object(net.socket, 'socket'):
+            wpa = net.Supplicant('wlan0')
+        wpa.sock.recv.side_effect = [
+            b'OK\n', b'OK\n', b'<3>CTRL-EVENT-SCAN-RESULTS',
+            b'bssid / frequency / signal level / flags / ssid\n'
+            b'ap1\t5180\t-45\t[ESS]\tHome\n'
+            b'ap2\t5180\t-65\t[ESS]\tHome \n',
+        ]
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            net.scan(wpa)
+        self.assertEqual([json.loads(line)['ssid'] for line in output.getvalue().splitlines()], ['Home', 'Home '])
 
     def test_quotes_and_backslashes_reach_both_passphrase_fields_literally(self):
         net = load()

@@ -65,7 +65,7 @@ class Supplicant:
             if reply.startswith('<'):
                 self.events.append(reply.split('>', 1)[1])
             else:
-                return reply.strip()
+                return reply.rstrip('\r\n')
 
     def event(self):
         """The next unsolicited message after ATTACH, or None when none arrives within the socket timeout."""
