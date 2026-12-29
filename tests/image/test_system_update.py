@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """The update of an installed system disk (image/system_disk.py): what it takes for the same disk."""
+import errno
+import os
 from pathlib import Path
 import struct
 import sys
 import tempfile
 import types
 import unittest
+from unittest import mock
 import uuid
 
 REPO = Path(__file__).resolve().parents[2]
@@ -38,6 +41,32 @@ class KeptVolumes(unittest.TestCase):
     def test_a_feature_nobody_knows_is_refused(self):
         with self.assertRaisesRegex(ValueError, 'incompatible features 0x200'):
             self.volumes(0x201)
+
+
+class DiskCopy(unittest.TestCase):
+    def test_exdev_resumes_sparse_copy(self):
+        def copy_range(src, dst, count, start, target):
+            if start:
+                raise OSError(errno.EXDEV, 'cross-device link')
+            return os.pwrite(dst, os.pread(src, 2, start), target)
+
+        with tempfile.TemporaryDirectory() as folder:
+            source, disk = Path(folder) / 'source', Path(folder) / 'disk'
+            source.write_bytes(b'abcd\0\0ef')
+            disk.write_bytes(b'.' * 12)
+            with mock.patch.object(system_disk, 'data_ranges', return_value=[(0, 4), (6, 8)]), \
+                    mock.patch.object(os, 'copy_file_range', create=True, side_effect=copy_range) as fast, \
+                    mock.patch.object(os, 'pwrite', wraps=os.pwrite) as write:
+                system_disk.copy_into(source, disk, 2)
+                self.assertEqual(fast.call_count, 2)
+                self.assertEqual([call.args[2] for call in write.call_args_list], [2, 4, 8])
+                self.assertEqual(disk.read_bytes(), b'..abcd..ef..')
+
+                error = OSError(errno.EIO, 'I/O error')
+                fast.side_effect = error
+                with self.assertRaises(OSError) as caught:
+                    system_disk.copy_into(source, disk, 2)
+                self.assertIs(caught.exception, error)
 
 
 class StoreImageShortRead(unittest.TestCase):
