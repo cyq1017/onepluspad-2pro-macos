@@ -101,8 +101,8 @@ void pas_response(PasStream *s, int ok, uint64_t now_ms)
         }
         return;
     }
-    s->state = PAS_OFF;                          /* a refused disable counts as off too: its late samples are dropped */
-    s->dirty = 0;
+    s->state = PAS_OFF;
+    s->dirty = !ok;                              /* after a refusal the hub may still be streaming */
     s->rearm = 0;
     if (ok) success(s);
     else failure(s, now_ms);

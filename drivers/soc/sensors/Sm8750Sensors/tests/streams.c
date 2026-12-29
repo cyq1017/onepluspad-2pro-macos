@@ -836,7 +836,15 @@ static void test_sleep(void)
     }
     run(700);
     CHECK(hub[0].enabled && hub[1].enabled && out.edge == PS_EDGE_TOP && clean() == 0);
-    printf("PASS sleep: disables before the sleep, idle in time; unanswered: ports closed, fresh clients after the wake\n");
+    // The hub refuses only the accelerometer disable and keeps streaming through the sleep wait.
+    hub[SS_ACCEL].refuse = 1;
+    ss_sleep(&eng, 1);
+    run(800);
+    CHECK(hub[SS_ACCEL].enabled && eng.ch[SS_ACCEL].refused_hub == 1);
+    CHECK(!ss_idle(&eng) && eng.accel.dirty && eng.accel.outstanding == PAS_ACT_NONE);
+    ss_force_off(&eng);
+    CHECK(closes[SS_ACCEL] == 2 && !eng.ch[SS_ACCEL].open && eng.ch[SS_LIGHT].open && ss_idle(&eng));
+    printf("PASS sleep: idle in time, ports closed for unanswered or refused disables, fresh clients after wake\n");
 }
 
 // ---------------------------------------------------------------- service, the sensor list end to end
