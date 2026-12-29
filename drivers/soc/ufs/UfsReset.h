@@ -7,6 +7,7 @@
 //
 // Port:
 //   uint32_t read32 (unsigned); void write32 (unsigned, uint32_t); void delayUs (unsigned); void sleepMs (unsigned);
+//   uint64_t nowUs ();                                      monotonic clock in host tests
 //   bool waitRegister (unsigned offset, uint32_t mask, uint32_t value, unsigned ms);
 //   bool uic (uint32_t command, uint32_t arg1, uint32_t arg3, uint32_t *value, uint32_t follow, const char **why);
 //   bool startQueue (const char **why);                     the request list again (RootQueue.h hostStartQueue)
@@ -148,12 +149,24 @@ template <class P> bool hostReset (P &p, const Snapshot &s, const char **step, c
   *step = "fDeviceInit";
   uint32_t flag = 0;
   if (!p.query (0x06, 0x01, &flag)) { *why = "SET FLAG fDeviceInit refused"; return false; }
-  for (unsigned ms = 0;; ++ms) {
+#ifdef KERNEL
+  uint64_t budget, millisecond;
+  clock_interval_to_absolutetime_interval (kDeviceInitMs, kMillisecondScale, &budget);
+  clock_interval_to_absolutetime_interval (1, kMillisecondScale, &millisecond);
+  const auto now = [] { return mach_absolute_time (); };
+#else
+  constexpr uint64_t millisecond = 1000, budget = kDeviceInitMs * millisecond;
+  const auto now = [&p] { return p.nowUs (); };
+#endif
+  const uint64_t start = now ();
+  uint64_t elapsed;
+  do {
     if (!p.query (0x05, 0x01, &flag)) { *why = "READ FLAG fDeviceInit refused"; return false; }
-    if (!flag) break;
-    if (ms >= kDeviceInitMs) { *why = "fDeviceInit did not clear"; return false; }
-    p.sleepMs (1);
-  }
+    elapsed = now () - start;
+    if (elapsed >= budget || !flag) break;
+    if (budget - elapsed >= millisecond) p.sleepMs (1);
+  } while (now () - start < budget);
+  if (flag || elapsed > budget) { *why = "fDeviceInit did not clear"; return false; }
   *step = "device power mode";
   uint32_t power = 0;
   if (!p.query (0x03, 0x02, &power)) { *why = "bCurrentPowerMode refused"; return false; }

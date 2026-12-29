@@ -19,6 +19,8 @@ struct Model {
   unsigned startupFailures = 0;     // DME_LINKSTARTUP refusals before one succeeds
   unsigned nopSilent = 0;           // NOP OUTs that go unanswered
   unsigned deviceInitPolls = 2;     // READ FLAG fDeviceInit reads 1 this often
+  unsigned readFlagUs = 0;
+  uint64_t clockUs = 100000;
   unsigned unitAttentions = 1;      // TEST UNIT READYs answered CHECK CONDITION
   bool linked = false, queued = false;
   unsigned failedCalls = 0;
@@ -37,7 +39,8 @@ struct Model {
     reg[o] = v;
   }
   void delayUs (unsigned) {}
-  void sleepMs (unsigned) {}
+  uint64_t nowUs () const { return clockUs; }
+  void sleepMs (unsigned ms) { clockUs += ms * 1000; }
   bool waitRegister (unsigned o, uint32_t mask, uint32_t value, unsigned) { return (reg[o] & mask) == value; }
   bool uic (uint32_t cmd, uint32_t arg1, uint32_t arg3, uint32_t *value, uint32_t follow, const char **why)
   {
@@ -64,7 +67,11 @@ struct Model {
   bool query (uint8_t op, uint8_t idn, uint32_t *v)
   {
     if (op == 0x06 && idn == 1) { log.push_back ("devinit"); return true; }
-    if (op == 0x05 && idn == 1) { *v = deviceInitPolls ? (--deviceInitPolls, 1U) : 0U; return true; }
+    if (op == 0x05 && idn == 1) {
+      clockUs += readFlagUs;
+      *v = deviceInitPolls ? (--deviceInitPolls, 1U) : 0U;
+      return true;
+    }
     if (op == 0x03 && idn == 2) { *v = 0x11; return true; }
     if (writeBooster && idn >= 0x0e && idn <= 0x10) {
       if (op == 0x06) { assert (!flag[idn] && (idn == 0x0e || flag[0x0e])); flag[idn] = true; }
@@ -119,6 +126,35 @@ void testWriteBooster ()
   Model without = booted ();
   without.writeBooster = false;
   assert (enableWriteBooster (without) == 0);
+}
+
+void checkDeviceInit (unsigned setReads, unsigned readUs, bool success, uint64_t elapsedUs, uint64_t start = 0)
+{
+  Model m = booted ();
+  const Snapshot s = take (m);
+  m.deviceInitPolls = setReads;
+  m.readFlagUs = readUs;
+  m.clockUs = start;
+  const char *step = "", *why = "";
+  bool stopped = false;
+  assert (hostReset (m, s, &step, &why, &stopped) == success && stopped);
+  assert (m.nowUs () - start == elapsedUs);
+  if (!success) assert (std::string (step) == "fDeviceInit" && std::string (why) == "fDeviceInit did not clear");
+}
+
+void testDeviceInit ()
+{
+  constexpr uint64_t budgetUs = kDeviceInitMs * 1000;
+  // Two sleeps cross the clock wrap before the flag clears.
+  checkDeviceInit (2, 0, true, 2000, UINT64_MAX - 1000);
+  // The flag stays set through expiry, first at the end of a sleep, then at the end of a read.
+  checkDeviceInit (kDeviceInitMs + 1, 2000, false, budgetUs);
+  checkDeviceInit (kDeviceInitMs + 1, 18000, false, budgetUs);
+  // 79 reads and 78 sleeps take exactly 1500 ms. One extra us per read makes the clear late.
+  checkDeviceInit (78, 18000, true, budgetUs);
+  checkDeviceInit (78, 18001, false, budgetUs + 79);
+  // 999 reads and 998 sleeps leave 502 us, just enough for the final read without a sleep.
+  checkDeviceInit (999, 502, true, budgetUs);
 }
 
 void testFailures ()
@@ -188,6 +224,7 @@ int main ()
 {
   testOrderAndRestore ();
   testWriteBooster ();
+  testDeviceInit ();
   testFailures ();
   testAttempts ();
   testLinkRestore ();
