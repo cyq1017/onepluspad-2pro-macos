@@ -219,7 +219,7 @@ static inline int erhaiTraceAnalyzeEntries(const ErhaiTraceEntry *gpu, size_t n_
     if (out->gpu_freq_samples) out->gpu_avg_busy_permille /= (double)out->gpu_freq_samples;
 
     // Build compact tables of GPU submits and retires for fence matching.
-    typedef struct { uint32_t fence; uint64_t t; } GpuSub;
+    typedef struct { uint32_t fence, ring; uint64_t t; } GpuSub;
     typedef struct { uint32_t done, prev; uint64_t t; } GpuRet;
     GpuSub *subs = n_sub ? (GpuSub *)malloc(n_sub * sizeof(GpuSub)) : NULL;
     GpuRet *rets = n_ret ? (GpuRet *)malloc(n_ret * sizeof(GpuRet)) : NULL;
@@ -230,8 +230,9 @@ static inline int erhaiTraceAnalyzeEntries(const ErhaiTraceEntry *gpu, size_t n_
     }
     size_t si = 0, ri = 0;
     for (size_t i = 0; i < n_gpu; ++i) {
-        if (gpu[i].kind == kErhaiTraceGpuSubmit) { subs[si].fence = gpu[i].a; subs[si].t = gpu[i].t; ++si; }
-        else if (gpu[i].kind == kErhaiTraceGpuRetire) {
+        if (gpu[i].kind == kErhaiTraceGpuSubmit) {
+            subs[si].fence = gpu[i].a; subs[si].ring = gpu[i].c; subs[si].t = gpu[i].t; ++si;
+        } else if (gpu[i].kind == kErhaiTraceGpuRetire) {
             rets[ri].done = gpu[i].a; rets[ri].prev = gpu[i].b; rets[ri].t = gpu[i].t; ++ri;
         }
     }
@@ -328,19 +329,18 @@ static inline int erhaiTraceAnalyzeEntries(const ErhaiTraceEntry *gpu, size_t n_
                         erhaiVecPush(&v_s2s, erhaiTicksToMs(e->t - c->submit_t, numer, denom));
                     if (c->fence != 0 && n_sub && n_ret) {
                         // Match GPU submit for c->fence (latest submit <= shown time) and earliest retire covering it.
-                        uint64_t gsub_t = 0;
-                        int found_sub = 0;
+                        const GpuSub *gsub = NULL;
                         for (size_t s = n_sub; s > 0; --s) {
                             if (subs[s - 1].fence == c->fence && subs[s - 1].t <= e->t) {
-                                gsub_t = subs[s - 1].t;
-                                found_sub = 1;
+                                gsub = &subs[s - 1];
                                 break;
                             }
                         }
-                        if (found_sub) {
+                        if (gsub) {
+                            uint64_t gsub_t = gsub->t;
                             for (size_t r = 0; r < n_ret; ++r) {
                                 const GpuRet *ret = &rets[r];
-                                // A830Fence::queuePass reports (prev, done], excluding recovery skips.
+                                // A830Rings::look reports (prev, done] per ring, so other rings can retire in between.
                                 if (ret->t < gsub_t || (int32_t)(c->fence - ret->prev) <= 0 ||
                                     (int32_t)(ret->done - c->fence) < 0)
                                     continue;
@@ -348,12 +348,23 @@ static inline int erhaiTraceAnalyzeEntries(const ErhaiTraceEntry *gpu, size_t n_
                                 // Only an isolated retirement with an observed predecessor has a split point.
                                 // The ring's numbers skip zero at rollover.
                                 uint32_t next = ret->prev == UINT32_MAX ? 1 : ret->prev + 1;
-                                if (r && rets[r - 1].done == ret->prev && ret->done == next) {
-                                    uint64_t prior = rets[r - 1].t;
-                                    uint64_t split = prior > gsub_t ? prior : gsub_t;
-                                    erhaiVecPush(&v_prior, erhaiTicksToMs(split - gsub_t, numer, denom));
-                                    erhaiVecPush(&v_tail, erhaiTicksToMs(ret->t - split, numer, denom));
+                                if (ret->done != next) break;
+                                size_t p = r;
+                                while (p && rets[p - 1].done != ret->prev) --p;
+                                if (!p) break;
+                                uint64_t prior = rets[p - 1].t;
+                                // After rollover another ring can submit the same fence. Retirements carry no ring ID.
+                                int ambiguous = 0;
+                                for (size_t s = 0; s < n_sub && subs[s].t <= prior; ++s) {
+                                    if (subs[s].fence == ret->prev && subs[s].ring != gsub->ring) {
+                                        ambiguous = 1;
+                                        break;
+                                    }
                                 }
+                                if (ambiguous) break;
+                                uint64_t split = prior > gsub_t ? prior : gsub_t;
+                                erhaiVecPush(&v_prior, erhaiTicksToMs(split - gsub_t, numer, denom));
+                                erhaiVecPush(&v_tail, erhaiTicksToMs(ret->t - split, numer, denom));
                                 break;
                             }
                         }

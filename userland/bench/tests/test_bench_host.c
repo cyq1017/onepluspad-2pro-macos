@@ -272,6 +272,30 @@ static void test_display_fence_intervals(void) {
     gpu[3].b = UINT32_MAX;
     assert(erhaiTraceAnalyzeEntries(gpu, 4, 0, retry, 4, 0, kNumer, kDenom, 120, &s) == 0);
     assert(s.shown_frames == 1 && !s.gpu_render_ms.n);
+
+    /* A830Rings::attach starts application ring 1 at 1 << 30. Its retirement falls between WindowServer's. */
+    const uint32_t app = (1u << 30) + 100;
+    ErhaiTraceEntry interleaved[] = {
+        {ms_to_ticks(2), kErhaiTraceGpuSubmit, 101, 42, 0},
+        {ms_to_ticks(6), kErhaiTraceGpuRetire, 100, 99, 0},
+        {ms_to_ticks(7), kErhaiTraceGpuRetire, app, app - 1, 0},
+        {ms_to_ticks(9), kErhaiTraceGpuRetire, 101, 100, 0},
+    };
+    disp[0].b = 0;
+    disp[1].b = 101;
+    assert(erhaiTraceAnalyzeEntries(interleaved, 4, 0, disp, 3, 0, kNumer, kDenom, 120, &s) == 0);
+    assert(s.gpu_render_ms.n == 1 && approx(s.gpu_render_ms.mean, 7, 0.001));
+    assert(s.gpu_prior_overlap_ms.n == 1 && approx(s.gpu_prior_overlap_ms.mean, 4, 0.001));
+    assert(s.gpu_final_tail_ms.n == 1 && approx(s.gpu_final_tail_ms.mean, 3, 0.001));
+
+    /* After rollover, ring 3's fence 100 cannot establish a split for ring 0's (100, 101]. */
+    ErhaiTraceEntry rollover[] = {
+        {ms_to_ticks(1), kErhaiTraceGpuSubmit, 100, 43, 3},
+        interleaved[0], interleaved[1], interleaved[2], interleaved[3],
+    };
+    assert(erhaiTraceAnalyzeEntries(rollover, 5, 0, disp, 3, 0, kNumer, kDenom, 120, &s) == 0);
+    assert(s.gpu_render_ms.n == 1 && approx(s.gpu_render_ms.mean, 7, 0.001));
+    assert(!s.gpu_prior_overlap_ms.n && !s.gpu_final_tail_ms.n);
 }
 
 /* The pointer moves at every refresh, over frames at every second one. */
