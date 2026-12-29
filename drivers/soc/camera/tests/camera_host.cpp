@@ -2173,6 +2173,7 @@ static void testCciWaitPastErrors() {
     uint32_t irq = 0;
     unsigned polls = 0;
     bool delayAck = false;
+    bool withholdRstDone = false;
     bool sawResetBeforeHalt = false;
     uint32_t pendingAck = 0;
     unsigned ackAfter = 0;
@@ -2208,6 +2209,7 @@ static void testCciWaitPastErrors() {
       } else if (off == kCciResetCmd) {
         if (v == kCciResetM1 && f->delayAck && f->pendingAck == cciHaltAck(kCciMaster))
           f->sawResetBeforeHalt = true;
+        if (f->withholdRstDone) return;
         if (f->delayAck) {
           f->irq = cciErrors(kCciMaster);
           f->pendingAck = kCciRstDone;
@@ -2235,6 +2237,15 @@ static void testCciWaitPastErrors() {
   CHECK(rc.write(0x36, val, 3) == CciResult::nack);
   CHECK(!fr.sawResetBeforeHalt);
   CHECK(fr.clearedRstDone);
+  CHECK(rc.ready);
+
+  fr.withholdRstDone = true;
+  fr.irq = cciNack(kCciMaster, 0);
+  CHECK(rc.write(0x36, val, 3) == CciResult::nack);
+  CHECK(!rc.ready);
+  fr.writes.clear();
+  CHECK(rc.write(0x36, val, 3) == CciResult::notReady);
+  CHECK(fr.writes.empty());
 }
 
 static void testRearEvenExposureCeiling() {

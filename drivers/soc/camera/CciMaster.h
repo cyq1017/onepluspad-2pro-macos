@@ -171,7 +171,7 @@ class CciMaster {
     waitBits(cciHaltAck(m));
     clearIrq(lastStatus);
     io_.wr(io_.ctx, kCciResetCmd, kCciResetM1, "CCI RESET_CMD: master 1");
-    waitBits(kCciRstDone);
+    if (!waitBits(kCciRstDone)) ready = false;
     clearIrq(lastStatus);
   }
   CciResult fail(CciResult r)
