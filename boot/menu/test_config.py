@@ -165,6 +165,11 @@ class MenuConfigTests(unittest.TestCase):
                 self.assertEqual(set_debug_channel(on, False), plain)
                 self.assertEqual(set_debug_channel(plain, False), plain)
 
+        commented = '  [[entry]] # macOS\nid = "macos"\n'
+        on = set_debug_channel(commented, True)
+        self.assertEqual(on, commented + f'args = "{DEBUG_ARGS}"\n')
+        self.assertEqual(set_debug_channel(on, False), commented)
+
         # Other macOS arguments, comments, the default and the other entries stay; a conflicting value of one of the
         # arguments is not on, and turning the channel on replaces it.
         initial = generate(

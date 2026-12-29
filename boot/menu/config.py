@@ -247,6 +247,7 @@ def set_default_system(text: str, system_id: str) -> str:
 
 
 _ARGS_LINE_RE = re.compile(r'^(\s*args\s*=\s*)(?:"(?:\\.|[^"\\])*"|\'[^\']*\')(\s*(?:#.*)?)$')
+_ENTRY_HEADER_RE = re.compile(r'^\s*\[\[entry\]\]\s*(?:#.*)?$')
 _MACOS_ID_RE = re.compile(r'^\s*id\s*=\s*(?:"macos"|\'macos\')\s*(?:#.*)?$')
 
 
@@ -282,7 +283,7 @@ def set_debug_channel(text: str, on: bool) -> str:
     lines = text.splitlines(keepends=True)
     headers = [i for i, line in enumerate(lines) if line.lstrip().startswith("[")] + [len(lines)]
     block = next(((first, end) for first, end in zip(headers, headers[1:])
-                  if lines[first].strip() == "[[entry]]" and any(_MACOS_ID_RE.match(l) for l in lines[first + 1:end])), None)
+                  if _ENTRY_HEADER_RE.match(lines[first]) and any(_MACOS_ID_RE.match(l) for l in lines[first + 1:end])), None)
     if block is None:
         raise ValueError('Expected an [[entry]] with id = "macos" in unixnu.toml')
     first, end = block
