@@ -249,6 +249,92 @@ static void testLeOwnAddressSanitization()
   assert(toCtrl[3][4 + 5] == 0x00);
 }
 
+static void testLeRandomAddressCompletion()
+{
+  ErhaiBtHciShim shim;
+  Fifo in;
+  std::vector<std::vector<uint8_t>> tx;
+  std::vector<uint8_t> rx;
+  auto setRandom = [&](uint8_t low) {
+    in.push({1, 0x05, 0x20, 6, low, 1, 2, 3, 4, 0xd5});
+    drainAllTx(shim, in, tx, rx);
+  };
+  auto reply = [&](const std::vector<uint8_t> &event) {
+    rx.clear();
+    assert(shim.forwardRealRx(event.data(), event.size(), [&](const uint8_t *p, size_t n) {
+      rx.insert(rx.end(), p, p + n);
+      return n;
+    }) == event.size());
+    assert(rx == event);
+  };
+  auto scanAddressType = [&] {
+    tx.clear();
+    in.push({1, 0x0b, 0x20, 7, 1, 0x10, 0, 0x10, 0, 1, 0});
+    drainAllTx(shim, in, tx, rx);
+    assert(tx.size() == 1 && tx[0].size() == 11 && tx[0][1] == 0x0b);
+    return tx[0][4 + 5];
+  };
+  const std::vector<uint8_t> rejected = {4, 0x0e, 4, 1, 0x05, 0x20, 0x0c};
+  const std::vector<uint8_t> ok = {4, 0x0e, 4, 1, 0x05, 0x20, 0};
+  const std::vector<uint8_t> csError = {4, 0x0f, 4, 0x0c, 1, 0x05, 0x20};
+
+  setRandom(1);
+  reply(rejected);
+  assert(scanAddressType() == 0);
+
+  // Each rejection retires only one of the two outstanding commands.
+  setRandom(2);
+  setRandom(3);
+  reply(rejected);
+  assert(scanAddressType() == 1);
+  reply(csError);
+  assert(scanAddressType() == 0);
+
+  setRandom(4);
+  reply({4, 0x0f, 4, 0, 1, 0x05, 0x20});
+  assert(!shim.confirmedRandomAddress && shim.pendingRandomAddrCount == 1u);
+  shim.resetSession();  // A forwarded command can complete after the client closes.
+  reply(ok);
+  assert(shim.confirmedRandomAddress && shim.pendingRandomAddrCount == 0u);
+  assert(scanAddressType() == 1);
+  setRandom(5);
+  reply(rejected);
+  assert(scanAddressType() == 1);  // A failed rotation keeps the confirmed address.
+
+  setRandom(6);
+  assert(shim.confirmedRandomAddress && shim.pendingRandomAddrCount == 1u);
+  in.push({1, 0x03, 0x0c, 0});
+  drainAllTx(shim, in, tx, rx);
+  assert(!shim.confirmedRandomAddress && shim.pendingRandomAddrCount == 0u && !shim.hasRandomAddress);
+  reply(ok);  // Late completion of the pre-Reset command.
+  assert(!shim.confirmedRandomAddress && shim.pendingRandomAddrCount == 0u && !shim.hasRandomAddress);
+  assert(scanAddressType() == 0);
+
+  // A cancelled UART send leaves the frame staged until close.
+  in.push({1, 0x05, 0x20, 6, 7, 1, 2, 3, 4, 0xd5});
+  assert(shim.pullFrame([&](uint8_t *dst, uint32_t n) { return in.take(dst, n); }) == 1);
+  assert(!shim.hasRandomAddress && shim.pendingRandomAddrCount == 0u);
+  shim.resetSession();
+  assert(scanAddressType() == 0);
+
+  // The scan translator has taken the entire rejection, but the TTY accepted only one byte.
+  setRandom(8);
+  in.push({1, 0x29, 0xfe, 9, 0x43, 2, 1, 0, 1, 0, 0, 0, 0});
+  drainAllTx(shim, in, tx, rx);
+  assert(shim.forwardRealRx(csError.data(), csError.size(), [](const uint8_t *, size_t) { return 1; }) == csError.size());
+  assert(shim.scanFlushPos == 1u && shim.scanFlushLen == csError.size());
+  shim.resetSession();
+  assert(shim.pendingRandomAddrCount == 0u && shim.rxFramer.pos == 0u);
+  assert(scanAddressType() == 0);
+
+  // A burst larger than an 8-bit counter must keep the last command pending.
+  for (unsigned i = 0; i < 256u; ++i) setRandom(uint8_t(i));
+  for (unsigned i = 0; i < 255u; ++i) reply(rejected);
+  assert(scanAddressType() == 1);
+  reply(rejected);
+  assert(scanAddressType() == 0);
+}
+
 static void testOversizedUnknownDropAndA2dpReassembly()
 {
   ErhaiBtHciShim shim;
@@ -1501,6 +1587,7 @@ int main()
 {
   testVscAndRxFramerAcrossSessions();
   testLeOwnAddressSanitization();
+  testLeRandomAddressCompletion();
   testOversizedUnknownDropAndA2dpReassembly();
   testHfpScoVscRoutingAndFraming();
   testVoiceLinkCommands();
