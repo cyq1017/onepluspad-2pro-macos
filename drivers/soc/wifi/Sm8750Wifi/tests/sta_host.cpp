@@ -1480,6 +1480,21 @@ static void testNameScan()
     beginFor(n, {std::vector<uint8_t>(kName, kName + sizeof kName)});
     CHECK(runNameScan(m, n) == kNameScanOver && m.nameScans == 1 && n.ran == 1);
     CHECK(!m.scanLog[0].passive && m.scanLog[0].ssid == name && m.scanLog[0].channels == 13);
+
+    // A firmware timeout ends the only band before the host deadline, with no scan to publish.
+    beginFor(n, {name});
+    WmiScanRequest req;
+    CHECK(nameScanRun(n, &m.chanList, 0, 1000, m.now, req) == kNameScanSend);
+    nameScanSent(n, req, m.now);
+    WmiScanEvent ev;
+    ev.scanId = req.scanId;
+    ev.type = kWmiScanEvCompleted;
+    ev.reason = kWmiScanReasonTimedOut;
+    CHECK(nameScanEvent(n, ev) && n.done);
+    CHECK(nameScanRun(n, &m.chanList, 0, 1000, m.now, req) == kNameScanOver);
+    CHECK(n.ran == 0 && n.late == 0 && n.refused == 0);
+    LiveAsks asks;
+    CHECK(liveAskScanEnded(asks, 1, n.ran != 0) == 1 && asks.result == kLiveNoScanError);
   }
   {   // a firmware that never ends them: each scan runs out of its time, the next band follows, nothing ran
     Model m;

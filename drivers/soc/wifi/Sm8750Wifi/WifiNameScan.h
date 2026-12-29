@@ -142,7 +142,7 @@ inline bool nameScanEvent(NameScan &n, const WmiScanEvent &ev)
     ++n.refused;
     n.done = true;
   } else if (ev.type & kWmiScanEvCompleted) {
-    ++n.ran;
+    if (scanCompleted(ev)) ++n.ran;
     n.done = true;
   } else if (ev.type & kWmiScanEvDequeued) {
     n.done = true;   // taken off the firmware's queue without running
