@@ -1955,6 +1955,9 @@ static void testAntiBanding() {
   CHECK(aeBandLines(2500, 31884, 55) == 0);
 
   uint32_t e = 0, g = 0;
+  // In bright light only the rear sensor must shorten five lines to four and make up the difference in gain.
+  CHECK(aeSplit(kRearExposure, 3194, 5318, e, g, 960, true) && e == 4 && g == 1330);
+  CHECK(aeSplit(kFrontExposure, 2352, 5318, e, g, 784) && e == 5 && g == 1064);
   // Bright outdoor scene well below one 10 ms half-period stays continuous.
   CHECK(aeSplit(kFrontExposure, 2352, 300ull * 1024, e, g, 784) && e == 300 && g == 1024);
   // Just below one half-period (>= 5/6) snaps up to one full half-period at minimum gain.

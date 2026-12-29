@@ -111,7 +111,7 @@ inline uint32_t aeBandLines(uint32_t vts, uint32_t frameUs, unsigned mainsHz)
 // When `bandLines` is non-zero and exposure is near or above one flicker period, exposure snaps to an integer multiple of
 // `bandLines` and analogue gain absorbs the remainder so rolling-shutter scanlines integrate equal mains cycles.
 inline bool aeSplit(const ExposureFacts &f, uint32_t eMax, uint64_t ev, uint32_t &e, uint32_t &g,
-                    uint32_t bandLines = 0)
+                    uint32_t bandLines = 0, bool evenLines = false)
 {
   if (!f.gMin || f.gMax < f.gMin || !f.eMin || eMax < f.eMin) return false;
   uint64_t x = ev / f.gMin;
@@ -125,6 +125,7 @@ inline bool aeSplit(const ExposureFacts &f, uint32_t eMax, uint64_t ev, uint32_t
       x = bandLines;
     }
   }
+  if (evenLines) x &= ~1u;
   uint64_t y = ev / x + (ev % x >= (x + 1) / 2);
   if (y < f.gMin) y = f.gMin;
   if (y > f.gMax) y = f.gMax;
@@ -1206,7 +1207,7 @@ class Stream {
                               (current.exposure % band) != 0;
         if (r_.aeVerdict == AeVerdict::none || needSnap) {
           uint32_t e, g;
-          if (!aeSplit(f, eCap, next, e, g, band) ||
+          if (!aeSplit(f, eCap, next, e, g, band, rear_) ||
               ((e != current.exposure || g != current.gain) && !aeApply(e, g))) {
             fail(kStepL3Stream, StreamFailure::table, "continuous exposure control failed");
             break;
@@ -1367,7 +1368,6 @@ class Stream {
   }
   bool aeApply(uint32_t e, uint32_t g)
   {
-    if (rear_) e &= ~1u;
     if (!s.controlSensor(e, g)) return false;
     r_.aeWrites += 2;
     r_.exposure = e;
@@ -1466,7 +1466,7 @@ class Stream {
         return true;
       }
       uint32_t e = 0, g = 0;
-      if (!aeSplit(f, eMax(), next, e, g) || !aeApply(e, g)) {
+      if (!aeSplit(f, eMax(), next, e, g, 0, rear_) || !aeApply(e, g)) {
         r_.aeVerdict = AeVerdict::failed;
         ops.note("ae: a control write failed (exposure %u gain %u): the stream goes on with the last controls", e, g);
         return true;
