@@ -149,6 +149,7 @@ def files(settings, originals):
     yield f'{TEMPLATE}/Non_localized/{WALLPAPER_INDEX}', wallpaper_index(now), 0o644, 0, 0
     board = board_values(runpy.run_path(str(Path(__file__).resolve().parents[1] / 'tools/board.py'))['CONFIG'])
     yield updated(DISPLAYS, display_default(board))
+    yield updated('Library/Preferences/com.apple.keyboardtype.plist', {'keyboardtype': dict(board['keyboard_types'])})
     if skips_setup(settings):
         yield 'private/var/db/.AppleSetupDone', b'', 0o644, 0, 0
         languages, locale, templates = localization(settings)
@@ -158,7 +159,6 @@ def files(settings, originals):
             if not re.fullmatch(r'[A-Za-z_]+(?:/[A-Za-z0-9_+-]+)*', zone):
                 raise ValueError(f'invalid time zone {zone!r}')
             yield 'private/etc/localtime', ('/var/db/timezone/zoneinfo/' + zone).encode(), SYMLINK, 0, 0
-        yield updated('Library/Preferences/com.apple.keyboardtype.plist', {'keyboardtype': dict(board['keyboard_types'])})
     # macOS updates need Apple's personalised boot, which this hardware cannot take; security data files stay on.
     yield updated('Library/Preferences/com.apple.SoftwareUpdate.plist', {
         'AutomaticDownload': False, 'AutomaticallyInstallMacOSUpdates': False,

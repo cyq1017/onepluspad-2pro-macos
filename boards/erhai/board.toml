@@ -452,9 +452,10 @@ default_level = 913
 [desktop]
 # Keyboard types written to /Library/Preferences/com.apple.keyboardtype.plist, keyed
 # "<ProductID>-<VendorID>-0" (40 = ANSI), so Keyboard Setup Assistant does not stop the first
-# login: the cover keyboard (OnePlus 8921:14441) and the development gadget's USB keyboard
-# (UniXNU 6900:20565, development builds only).
-keyboard_types = { "14441-8921-0" = 40, "20565-6900-0" = 40 }
+# login or pop up on Bluetooth reconnect: the cover keyboard (OnePlus 8921:14441), the
+# OnePlus Pencil (Maxeye 13066:1, which exposes BLE HID usage 1/6), and the development
+# gadget's USB keyboard (UniXNU 6900:20565, development builds only).
+keyboard_types = { "14441-8921-0" = 40, "1-13066-0" = 40, "20565-6900-0" = 40 }
 
 [keyboard]
 # Absolute axis limits and resolution from oneplus-pogo-keyboard.c, linux-sm8750 658c139dd9f3.

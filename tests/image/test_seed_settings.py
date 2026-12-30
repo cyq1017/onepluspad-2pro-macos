@@ -180,6 +180,14 @@ class Language(unittest.TestCase):
         self.assertFalse({SYSTEM_GLOBAL, USER_GLOBAL, HITOOLBOX} & set(entries))
         self.assertEqual(seed.user_templates({'user': 'erhai', 'skip_setup': False}), [])
 
+    def test_keyboard_types_are_seeded_with_or_without_setup_assistant(self):
+        expected = {'keyboardtype': {'14441-8921-0': 40, '1-13066-0': 40, '20565-6900-0': 40}}
+        for skip in (True, False):
+            with self.subTest(skip_setup=skip):
+                value, *mode = seeded(skip_setup=skip)['Library/Preferences/com.apple.keyboardtype.plist']
+                self.assertEqual(value, expected)
+                self.assertEqual(mode, [0o644, 0, 0])
+
 
 if __name__ == '__main__':
     unittest.main()
