@@ -4,7 +4,7 @@
 // the references and the lock, and calls these pieces (docs/drivers/native-gop-display.md §5a).
 //
 //   - Geometry: rectangles, clipping at the panel's edges, the damage of a cursor change (its old and new rectangles).
-//   - Pixels: the base formats ('BGRA', 'RGhA' half float, 'b3a8' extended range) into the panel's 0xAARRGGBB, premultiplied 'BGRA'
+//   - Pixels: the base formats ('BGRA', 'RGhA' half float, 'b3a8' extended range, 'l10r' packed 10-bit) into the panel's 0xAARRGGBB, premultiplied 'BGRA'
 //     over an opaque pixel, one composed row (the base, black where it has no pixel, the overlay blended over it).
 //   - Layers: what a swap does to each of the family's four layers (bit set with a surface: shown; bit set without: off; bit clear:
 //     unchanged) and which surfaces it takes off the screen.
@@ -34,6 +34,9 @@ constexpr uint32_t fourcc(char a, char b, char c, char d)
 static constexpr uint32_t kFormatBGRA = fourcc('B', 'G', 'R', 'A');
 static constexpr uint32_t kFormatRGhA = fourcc('R', 'G', 'h', 'A');
 static constexpr uint32_t kFormatB3A8 = fourcc('b', '3', 'a', '8');
+// 'l10r': full-range little-endian ARGB2101010 / MTLPixelFormatBGR10A2Unorm (userland/gop-shot/GopShot.h),
+// submitted directly by WindowServer in FullscreenGameMode when no menu bar is composited over the game.
+static constexpr uint32_t kFormatL10R = fourcc('l', '1', '0', 'r');
 // '&BGA': Apple's lossless-compressed spelling of BGRA, one plane. macOS 27.3's WindowServer takes it for its framebuffers on the
 // Mac17,11 identity (2026-11-13, ram-k273-desk-dev-s1b: "a frame surface 3200x2136 format 0x26424741 row 3200 ... is not read").
 // SurfacePixels.h says what plane 0 holds: UBWC tiles, which the DPU shows and nothing here reads, or plain BGRA rows.
@@ -152,11 +155,15 @@ struct Tables {
   uint8_t half[16384];   // 'RGhA': indexed by a half float >> 2 (8 bits of mantissa left, finer than a byte's step in [0, 1]);
                          // +infinity shares its index with NaNs and reads 0 (Core Animation's frames hold none)
   uint8_t xr10[1024];    // 'b3a8': a 10-bit extended-range channel (384 is 0.0, 894 is 1.0)
+  uint8_t unorm10[1024]; // 'l10r': a 10-bit full-range channel (0 is 0.0, 1023 is 1.0)
   void init()
   {
     for (uint32_t index = 0; index < 16384; index++) half[index] = halfToByte(static_cast<uint16_t>(index << 2 | 2));
-    for (uint32_t value = 0; value < 1024; value++)
+    for (uint32_t value = 0; value < 1024; value++) {
       xr10[value] = value <= 384 ? 0 : value >= 894 ? 255 : static_cast<uint8_t>((value - 384) * 255 / 510);
+      // Same nearest-rounding formula as userland/gop-shot/Pixels.h gop_shot_srgb8().
+      unorm10[value] = static_cast<uint8_t>((value * 255u + 511u) / 1023u);
+    }
   }
 };
 // Apple's spellings for a compressed layout: the pixel format of its plain rows, when it holds such (SurfacePixels.h).
@@ -169,7 +176,10 @@ inline uint32_t plainFormat(uint32_t format)
   default: return format;
   }
 }
-inline bool baseFormat(uint32_t format) {return format == kFormatBGRA || format == kFormatRGhA || format == kFormatB3A8;}
+inline bool baseFormat(uint32_t format)
+{
+  return format == kFormatBGRA || format == kFormatRGhA || format == kFormatB3A8 || format == kFormatL10R;
+}
 inline unsigned bytesPerPixel(uint32_t format) {return format == kFormatRGhA ? 8 : 4;}
 
 // Only visible bytes of the final row need to be mapped.
@@ -179,19 +189,20 @@ inline bool surfaceRowsFit(uint64_t length, uint64_t offset, uint64_t stride, ui
   return height == 1 || stride <= (length - offset - rowBytes) / (height - 1);
 }
 
-// count pixels as read from a base surface into out (0xAARRGGBB). 'BGRA' and 'b3a8' may convert in place (src == out).
+// count pixels as read from a base surface into out (0xAARRGGBB). 'BGRA', 'b3a8' and 'l10r' may convert in place (src == out).
 inline void convertSpan(uint32_t format, const void *src, uint32_t *out, uint32_t count, const Tables &t)
 {
   if (format == kFormatBGRA) {
     if (src != out) memmove(out, src, size_t(count) * 4);
     return;
   }
-  if (format == kFormatB3A8) {   // blue in the low bits, as BGR10A2; alpha (the second plane) is not shown
+  if (format == kFormatB3A8 || format == kFormatL10R) {   // blue in the low bits, as BGR10A2; alpha is not shown
+    const uint8_t *lut = format == kFormatL10R ? t.unorm10 : t.xr10;
     const uint8_t *p = static_cast<const uint8_t *>(src);
     for (uint32_t x = 0; x < count; x++) {
       uint32_t bgr;
       memcpy(&bgr, p + size_t(x) * sizeof(bgr), sizeof(bgr));
-      out[x] = kBlack | uint32_t(t.xr10[bgr >> 20 & 1023]) << 16 | uint32_t(t.xr10[bgr >> 10 & 1023]) << 8 | t.xr10[bgr & 1023];
+      out[x] = kBlack | uint32_t(lut[bgr >> 20 & 1023]) << 16 | uint32_t(lut[bgr >> 10 & 1023]) << 8 | lut[bgr & 1023];
     }
     return;
   }

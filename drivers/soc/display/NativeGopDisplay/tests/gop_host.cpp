@@ -136,7 +136,12 @@ static void testPixels()
   static Tables t;
   t.init();
   CHECK(t.xr10[384] == 0 && t.xr10[383] == 0 && t.xr10[894] == 255 && t.xr10[1023] == 255 && t.xr10[639] == 127);
-  // the three base formats
+  bool l10rTable = true;
+  for (uint32_t v = 0; v < 1024; v++)
+    if (t.unorm10[v] != uint8_t((v * 255u + 511u) / 1023u)) l10rTable = false;
+  CHECK(l10rTable);
+  CHECK(t.unorm10[0] == 0 && t.unorm10[511] == 127 && t.unorm10[512] == 128 && t.unorm10[1023] == 255);
+  // the four base formats
   uint32_t bgra[4] = {0x80112233, 0xffaabbcc, 0, 0xff000000}, out[4];
   convertSpan(kFormatBGRA, bgra, out, 4, t);
   CHECK(!memcmp(out, bgra, sizeof(out)));
@@ -147,12 +152,21 @@ static void testPixels()
   convertSpan(kFormatB3A8, b3a8, b3a8, 3, t);   // in place
   CHECK(b3a8[0] == 0xffff007f && b3a8[1] == 0xff000000 && b3a8[2] == 0xffffffff);
   CHECK(!memcmp(out, b3a8, sizeof(b3a8)));
+  uint32_t l10r[4] = {1023u << 20 | 0u << 10 | 512u, 1u << 30 | 511u << 20 | 1023u << 10 | 0u, 3u << 30 | 0u, 2u << 30 | 1023u << 20 | 1023u << 10 | 1023u};
+  alignas(uint32_t) uint8_t l10rUnaligned[sizeof(l10r) + 1];
+  memcpy(l10rUnaligned + 1, l10r, sizeof(l10r));
+  convertSpan(kFormatL10R, l10rUnaligned + 1, out, 4, t);
+  convertSpan(kFormatL10R, l10r, l10r, 4, t);   // in place
+  CHECK(l10r[0] == 0xffff0080 && l10r[1] == 0xff7fff00 && l10r[2] == 0xff000000 && l10r[3] == 0xffffffff);
+  CHECK(!memcmp(out, l10r, sizeof(l10r)));
   uint64_t rgha[2] = {0x3c00ull << 48 | 0x0000ull << 32 | 0x3800ull << 16 | 0x3c00ull, 0xbc00ull << 32 | 0x7bffull << 16 | 0x2e66ull};
   convertSpan(kFormatRGhA, rgha, out, 2, t);
   CHECK(out[0] == (0xff000000u | 255u << 16 | uint32_t(t.half[0x3800 >> 2]) << 8 | 0));
   CHECK(out[1] == (0xff000000u | uint32_t(t.half[0x2e66 >> 2]) << 16 | 255u << 8 | 0));
-  CHECK(baseFormat(kFormatBGRA) && baseFormat(kFormatRGhA) && baseFormat(kFormatB3A8) && !baseFormat(fourcc('4', '2', '0', 'v')));
-  CHECK(bytesPerPixel(kFormatRGhA) == 8 && bytesPerPixel(kFormatBGRA) == 4 && bytesPerPixel(kFormatB3A8) == 4);
+  CHECK(baseFormat(kFormatBGRA) && baseFormat(kFormatRGhA) && baseFormat(kFormatB3A8) && baseFormat(kFormatL10R) &&
+        !baseFormat(fourcc('4', '2', '0', 'v')));
+  CHECK(bytesPerPixel(kFormatRGhA) == 8 && bytesPerPixel(kFormatBGRA) == 4 && bytesPerPixel(kFormatB3A8) == 4 &&
+        bytesPerPixel(kFormatL10R) == 4);
 }
 
 // WindowServer's frames as IOSurface describes them.
@@ -178,7 +192,8 @@ static void testSurfacePixels()
   constexpr SurfacePixels alpha = surfacePixels({32768, 100, 100, 1792, 256, 256, universal, 2, 80000000});
   static_assert(alpha.offset == 32768 && alpha.bytesPerRow == 128 && alpha.bytesPerPixel == 1);
   static_assert(surfacePixels({0, 16, 16, 320, 320, 256, universal, 1, 80000000}).bytesPerPixel == 0);   // 10 bits a pixel
-  CHECK(plainFormat(kFormatBGRALossless) == kFormatBGRA && plainFormat(kFormatB3A8) == kFormatB3A8 && plainFormat(fourcc('&', 'b', '3', '8')) == kFormatB3A8);
+  CHECK(plainFormat(kFormatBGRALossless) == kFormatBGRA && plainFormat(kFormatB3A8) == kFormatB3A8 &&
+        plainFormat(fourcc('&', 'b', '3', '8')) == kFormatB3A8 && plainFormat(kFormatL10R) == kFormatL10R);
 }
 
 // --------------------------------------------------------------------------------------------------------------------- overlay
@@ -377,12 +392,12 @@ static void testCompose()
   t.init();
   std::mt19937 random(7);
   const uint32_t pw = 64, ph = 40;
-  const uint32_t formats[3] = {kFormatBGRA, kFormatRGhA, kFormatB3A8};
+  const uint32_t formats[4] = {kFormatBGRA, kFormatRGhA, kFormatB3A8, kFormatL10R};
   bool same = true;
   unsigned scenes = 0, blended = 0;
   for (int scene = 0; scene < 600; scene++) {
     TestSurface base, cursor;
-    const uint32_t format = formats[scene % 3];
+    const uint32_t format = formats[scene % 4];
     const bool narrow = scene % 5 == 1, noBase = scene % 11 == 3;
     base.make(narrow ? 50 : pw, narrow ? 30 : ph, format, (scene % 4) * 16);
     for (uint32_t y = 0; y < base.height; y++)
