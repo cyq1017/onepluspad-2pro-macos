@@ -1127,6 +1127,29 @@ class TabletFlows(unittest.TestCase):
         self.assertEqual([e for e in t.events if e[0] in ('flash', 'erase', 'assemble', 'format', 'table')], [])
         self.assertIn(('mark-boot', 'macos_esp'), t.events)
 
+    def test_update_clears_stale_state_only_after_success(self):
+        t, _ = self.install('android-macos')
+        esp_root = t.root / 'espfs' / f'sda{t.table.part("macos_esp").number}'
+        stale = json.dumps(dict(mode='reinstall-macos', layout='android-macos',
+                                completed=['format:macos_esp', 'flash:macos_nvram'], esp=True)).encode() + b'\n'
+        state_file = esp_root / tablet.STATE
+        state_file.parent.mkdir(parents=True, exist_ok=True)
+        state_file.write_bytes(stale)
+        backup_record = esp_root / tablet.BACKUP / tablet.RECORD
+        backup_before = backup_record.read_bytes()
+
+        failing = self.installer(t, 'update')
+        with mock.patch.object(tablet.main.Installer, 'update', side_effect=RuntimeError('boom')):
+            with self.assertRaisesRegex(RuntimeError, 'boom'):
+                self.run_installer(failing)
+        self.assertTrue(state_file.is_file())
+        self.assertEqual(state_file.read_bytes(), stale)
+
+        self.run_installer(self.installer(t, 'update'))
+        self.assertFalse(state_file.exists())
+        self.assertEqual(backup_record.read_bytes(), backup_before)
+        self.assertTrue((esp_root / 'EFI/DARWIN/VERSION').is_file())
+
     def test_the_fat_is_repaired_once_before_the_first_write(self):
         t, _ = self.install('android-macos')
         lost = t.root / 'espfs' / f'sda{t.table.part("macos_esp").number}' / 'FSCK0000.REC'

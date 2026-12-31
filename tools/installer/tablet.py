@@ -902,6 +902,9 @@ class TabletInstaller(main.Installer):
         with self.esp(write=True) as root:
             self.keep_bootloader(root)
         super().update()
+        # A completed update supersedes any stale state.json left by an earlier interrupted install or reinstall.
+        with self.esp(write=True) as root:
+            (root / STATE).unlink(missing_ok=True)
         shutil.rmtree(self.path(UPDATE_DOWNLOADS), ignore_errors=True)
 
     def downloads(self):
