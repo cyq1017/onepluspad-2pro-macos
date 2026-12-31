@@ -52,6 +52,7 @@ class CciMaster {
 
   CciResult init(const CciTiming &t)
   {
+    timing_ = t;
     version = io_.rd(io_.ctx, kCciHwVersion);
     const unsigned m = kCciMaster;
     io_.wr(io_.ctx, kCciIrqMask, cciRdDone(m) | cciQReport(m, 0) | cciQReport(m, 1) | kCciRstDone | cciHaltAck(m) | cciErrors(m),
@@ -171,7 +172,12 @@ class CciMaster {
     waitBits(cciHaltAck(m));
     clearIrq(lastStatus);
     io_.wr(io_.ctx, kCciResetCmd, kCciResetM1, "CCI RESET_CMD: master 1");
-    waitBits(kCciRstDone);
+    if (!waitBits(kCciRstDone)) {
+      clearIrq(lastStatus);
+      // Match the reference driver: if master-1 reset times out, run full re-initialisation instead of leaving CCI disabled.
+      (void)init(timing_);
+      return;
+    }
     clearIrq(lastStatus);
   }
   CciResult fail(CciResult r)
@@ -181,6 +187,7 @@ class CciMaster {
   }
 
   CciIo io_;
+  CciTiming timing_ = {};
 };
 
 }  // namespace sm8750camera

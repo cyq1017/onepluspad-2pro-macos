@@ -2237,6 +2237,64 @@ static void testCciWaitPastErrors() {
   CHECK(fr.clearedRstDone);
 }
 
+static void testCciResetTimeoutReinitialises() {
+  struct FakeCci {
+    uint32_t irq = 0;
+    bool dropM1Reset = true;
+    unsigned fullResets = 0, irqMaskWrites = 0, timingWrites = 0;
+    bool sawM1Reset = false;
+    uint32_t lastScl = 0;
+    static uint32_t rd(void *c, uint32_t off) {
+      auto *f = static_cast<FakeCci *>(c);
+      if (off == kCciHwVersion) return 0x10020000u;
+      if (off == kCciIrqStatus) return f->irq;
+      return 0;
+    }
+    static void wr(void *c, uint32_t off, uint32_t v, const char *) {
+      auto *f = static_cast<FakeCci *>(c);
+      if (off == kCciIrqMask) {
+        ++f->irqMaskWrites;
+      } else if (off == cciSclCtl(kCciMaster)) {
+        ++f->timingWrites;
+        f->lastScl = v;
+      } else if (off == kCciIrqClear) {
+        f->irq &= ~v;
+      } else if (off == kCciHaltReq) {
+        f->irq |= cciHaltAck(kCciMaster);
+      } else if (off == kCciResetCmd) {
+        if (v == kCciResetM1) {
+          f->sawM1Reset = true;
+          if (!f->dropM1Reset) f->irq |= kCciRstDone;
+        } else if (v == kCciResetAll) {
+          ++f->fullResets;
+          f->irq |= kCciRstDone;
+        }
+      } else if (off == kCciQueueStart) {
+        f->irq |= cciQReport(kCciMaster, 0);
+      }
+    }
+    static void udelay(void *, unsigned) {}
+  };
+  FakeCci f;
+  CciMaster cci(CciIo{&f, FakeCci::rd, FakeCci::wr, FakeCci::udelay});
+  CciTiming t{};
+  t.thigh = 0x12;
+  t.tlow = 0x34;
+  CHECK(cci.init(t) == CciResult::ok);
+  CHECK(f.fullResets == 1 && f.irqMaskWrites == 1 && f.timingWrites == 1);
+  // Force a queue NACK followed by a timed-out master-1 reset: recover() must re-run init(timing_) and keep ready=true.
+  f.irq = cciNack(kCciMaster, 0);
+  uint8_t val[3] = {0x00, 0x01, 0x5a};
+  CHECK(cci.write(0x36, val, 3) == CciResult::nack);
+  CHECK(f.sawM1Reset);
+  CHECK(f.fullResets == 2 && f.irqMaskWrites == 2 && f.timingWrites == 2);
+  CHECK(f.lastScl == ((uint32_t(t.thigh) << 16) | t.tlow));
+  CHECK(cci.ready);
+  // Subsequent transfer succeeds without reopening CCI.
+  f.irq = 0;
+  CHECK(cci.write(0x36, val, 3) == CciResult::ok);
+}
+
 static void testRearEvenExposureCeiling() {
   LiveRun l(false);
   l.opt.ae = true;
@@ -2268,6 +2326,7 @@ int main() {
   testRearEvenExposureCeiling();
   testSmmuL3ScatterGatherAndLifecycle();
   testCciWaitPastErrors();
+  testCciResetTimeoutReinitialises();
   printf("camera_host: %s (%d failures)\n",failures ? "FAILED":"L1-L4, failure cleanup, UserClient leases, L3 SMMU and alternating live targets passed",failures);
   return failures ? 1:0;
 }
