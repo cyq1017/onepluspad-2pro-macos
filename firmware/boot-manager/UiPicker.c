@@ -272,8 +272,7 @@ VOID UniXNUUiPickerToggleLang (IN UNIXNU_UI *Ui, IN UNIXNU_CONFIG *Config, IN UI
     return;
   DrawBanner (Ui, Config);
   for (UINTN i = 0; i < mLay.count; ++i)
-    if (mLay.slots[i].kind != PICKER_SLOT_OS)
-      UniXNUUiPickerDrawEntry (Ui, Config, i, i == Selected);
+    UniXNUUiPickerDrawEntry (Ui, Config, i, i == Selected);
 }
 
 VOID UniXNUUiPickerDrawCountdown (IN UNIXNU_UI *Ui, IN CONST UNIXNU_CONFIG *Config, IN UINTN TargetIdx,
@@ -286,16 +285,18 @@ VOID UniXNUUiPickerDrawCountdown (IN UNIXNU_UI *Ui, IN CONST UNIXNU_CONFIG *Conf
     UnicodeSPrint (Buf, sizeof (Buf), L"%s", gPickerStr[mLang][PICKER_STR_SELECT_OS]);
   } else {
     UINT32  S = (UINT32)((RemMs + 999) / 1000);
+    UINTN   Icon = 0;
+    CONST CHAR16  *Title = SlotLabel (Config, TargetIdx, &Icon);
     if (Terminal)
       UnicodeSPrint (Buf, sizeof (Buf), L"%s%u%s", gPickerStr[mLang][PICKER_STR_RECOV_PRE],
                      S, gPickerStr[mLang][PICKER_STR_RECOV_SUF]);
     else if (mLang == 0)
       UnicodeSPrint (Buf, sizeof (Buf), L"%s%s%s%u%s", gPickerStr[0][PICKER_STR_BOOT_PRE],
-                     Config->Entries[TargetIdx].Title, gPickerStr[0][PICKER_STR_BOOT_MID],
+                     Title, gPickerStr[0][PICKER_STR_BOOT_MID],
                      S, gPickerStr[0][PICKER_STR_BOOT_SUF]);
     else
       UnicodeSPrint (Buf, sizeof (Buf), L"%u%s%s", S, gPickerStr[1][PICKER_STR_BOOT_MID],
-                     Config->Entries[TargetIdx].Title);
+                     Title);
   }
   DrawBand (Ui->Gop, mLay.status_y, Buf, mPal[C_FG]);
   if (!HasInput || RemMs >= 0) {

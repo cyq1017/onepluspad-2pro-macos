@@ -1245,9 +1245,11 @@ stage = runpy.run_path('tools/boot-stage-darwin.py')
 out = Path(sys.argv[1])
 (out / 'ErhaiBootBoard.h').write_text(stage['render_boot_board_header'](tomllib.loads(Path('boards/erhai/board.toml').read_text())))
 (out / 'TouchFirmware.h').write_text(stage['render_touch_firmware'](runpy.run_path('tools/board.py')))
-for name in ('Internal.h', 'Checkpoint.h', 'TouchSpiTlmm.h'):   # test_touch.c defines what ErhaiTouch.c takes from them
+for name in ('Internal.h', 'Checkpoint.h', 'TouchSpiTlmm.h'):   # test_touch.c and test_ui_picker.c define what ErhaiTouch.c and UiPicker.c take from them
     (out / name).write_text('')
 PY
+cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT" -Ifirmware/boot-manager/generated firmware/boot-manager/tests/test_ui_picker.c -o "$OUT/ui_picker"
+"$OUT/ui_picker"
 cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT" -Idrivers/common/touch -Idrivers/board/erhai/touch \
     -Idrivers/board/erhai/touch/tests firmware/boot-manager/tests/test_touch.c -o "$OUT/touch"
 "$OUT/touch"
