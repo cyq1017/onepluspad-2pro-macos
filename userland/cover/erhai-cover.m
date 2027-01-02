@@ -7,6 +7,7 @@
 #include <IOKit/ps/IOPowerSources.h>
 #include <IOKit/ps/IOPSKeys.h>
 #include <notify.h>
+#include "CoverScan.h"
 
 // Bluetooth Core 5.4, Vol 3, Part C, Appendix A: scan_fast_period, the window of a scan the user started.
 static const int64_t kScanSeconds = 31;
@@ -69,8 +70,7 @@ static void message(void *cover, io_service_t service, natural_t type, void *arg
     IONotificationPortRef port;
     io_service_t keyboard;
     io_object_t interest;
-    bool attached;
-    NSUInteger lookGeneration;
+    CoverScan scanState;
     IOPSPowerSourceID battery;
 }
 
@@ -129,18 +129,19 @@ static void message(void *cover, io_service_t service, natural_t type, void *arg
 - (void)keyboardChanged {
     [self publishBattery];
     const bool now = [self property:CFSTR("erhai-keyboard-attached")].boolValue;
-    if (now == attached) return;
-    attached = now;
-    if (!attached) return;
+    const CoverScanAction action = coverSetAttached(&scanState, now);
+    if (action.stopScan) [central stopScan];
+    if (!action.startLook) return;
     // A tablet without a cover leaves Bluetooth alone.
     if (!central) central = [[CBCentralManager alloc] initWithDelegate:self queue:nil];
     [self look];
 }
 
-- (void)afterAScan:(dispatch_block_t)block {
-    const NSUInteger generation = ++lookGeneration;
+- (void)afterGeneration:(uint64_t)generation {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kScanSeconds * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        if (generation == self->lookGeneration) block();
+        const CoverScanAction action = coverTimerFired(&self->scanState, generation);
+        if (action.stopScan) [self->central stopScan];
+        if (action.startScan && self->peer.state != CBPeripheralStateConnected) [self scan];
     });
 }
 
@@ -153,16 +154,14 @@ static void message(void *cover, io_service_t service, natural_t type, void *arg
     CBPeripheral *p = identifier ? [central retrievePeripheralsWithIdentifiers:@[ identifier ]].firstObject : nil;
     if (!p) return [self scan];
     [self connect:p];
-    [self afterAScan:^{
-        if (self->peer.state != CBPeripheralStateConnected) [self scan];
-    }];
+    const CoverScanAction action = coverStartKnown(&scanState);
+    if (action.timerGeneration) [self afterGeneration:action.timerGeneration];
 }
 
 - (void)scan {
-    [central scanForPeripheralsWithServices:nil options:nil];
-    [self afterAScan:^{
-        [self->central stopScan];
-    }];
+    const CoverScanAction action = coverStartScan(&scanState);
+    if (action.startScan) [central scanForPeripheralsWithServices:nil options:nil];
+    if (action.timerGeneration) [self afterGeneration:action.timerGeneration];
 }
 
 - (void)connect:(CBPeripheral *)p {
@@ -172,8 +171,8 @@ static void message(void *cover, io_service_t service, natural_t type, void *arg
 }
 
 - (void)centralManagerDidUpdateState:(CBCentralManager *)manager {
-    (void)manager;
-    if (attached) [self look];
+    const CoverScanAction action = coverBluetoothChanged(&scanState, manager.state == CBManagerStatePoweredOn);
+    if (action.startLook) [self look];
 }
 
 - (void)centralManager:(CBCentralManager *)manager didDiscoverPeripheral:(CBPeripheral *)p
@@ -181,7 +180,8 @@ static void message(void *cover, io_service_t service, natural_t type, void *arg
     (void)rssi;
     NSString *name = data[CBAdvertisementDataLocalNameKey] ?: p.name;
     if (!isCover(name)) return;
-    [manager stopScan];
+    const CoverScanAction action = coverDidDiscover(&scanState);
+    if (action.stopScan) [manager stopScan];
     [self connect:p];
 }
 
