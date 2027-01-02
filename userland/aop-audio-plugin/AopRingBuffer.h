@@ -62,12 +62,27 @@ static inline bool erhai_aop_should_run_tap(bool avteEnabled, bool ndeReady, uin
     return (ioClients > 0) || (avteEnabled && ndeReady);
 }
 
+// Whether a past trigger is still valid for pre-roll reads or 'avta' queries.
+static inline bool erhai_aop_past_data_valid(uint64_t wp, bool pastDataEnabled, uint64_t triggerHost,
+                                             uint64_t triggerStart, uint64_t nowNs, uint64_t trigNs) {
+    return pastDataEnabled && triggerHost && nowNs > trigNs && nowNs - trigNs < kPastDataValidityNs && wp > triggerStart;
+}
+
 // Where a client that starts now begins to read. A hit's start can be frame 0, so only its host time says there was one.
 static inline uint64_t erhai_aop_read_anchor(uint64_t wp, bool pastDataEnabled, uint64_t triggerHost,
                                              uint64_t triggerStart, uint64_t nowNs, uint64_t trigNs) {
-    if (pastDataEnabled && triggerHost && nowNs > trigNs && nowNs - trigNs < kPastDataValidityNs && wp > triggerStart)
+    if (erhai_aop_past_data_valid(wp, pastDataEnabled, triggerHost, triggerStart, nowNs, trigNs))
         return triggerStart;
     return wp > kLiveLookbackFrames ? wp - kLiveLookbackFrames : 0;
+}
+
+static inline uint64_t erhai_aop_past_data_avail(uint64_t wp, bool pastDataEnabled, uint64_t triggerHost,
+                                                 uint64_t triggerStart, uint64_t nowNs, uint64_t trigNs,
+                                                 uint64_t maxPast) {
+    if (!erhai_aop_past_data_valid(wp, pastDataEnabled, triggerHost, triggerStart, nowNs, trigNs))
+        return 0;
+    const uint64_t avail = wp - triggerStart;
+    return avail > maxPast ? maxPast : avail;
 }
 
 static inline void erhai_aop_read_cursor_init(struct ErhaiAopReadCursor *c, uint64_t anchor) {

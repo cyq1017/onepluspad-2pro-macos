@@ -140,6 +140,20 @@ static BOOL nde_result_compatible(id res) {
            [res respondsToSelector:sel_registerName("samplesFed")];
 }
 
+static void clear_trigger_locked(void) {
+    gLastTriggerHost = 0;
+    gLastTriggerRingStart = 0;
+    if (gAVTO) {
+        CFRelease(gAVTO);
+        gAVTO = NULL;
+    }
+}
+
+static void disable_voice_trigger_locked(void) {
+    gAVTE = 0;
+    clear_trigger_locked();
+}
+
 static void rebuild_nde_locked(void) {
     gNDE = nil;
     NSData *blob = ((__bridge NSDictionary *)gAVTC)[@"CorealisRTModel"];
@@ -158,7 +172,7 @@ static void rebuild_nde_locked(void) {
             os_log_error(gLog, "CSKeywordAnalyzerNDEAPI ABI unavailable; disabling Hey Siri fallback");
         }
         gNDEUnavailable = YES;
-        gAVTE = 0;
+        disable_voice_trigger_locked();
         return;
     }
     id inst = ((id (*)(id, SEL))objc_msgSend)((id)cls, sel_registerName("alloc"));
@@ -166,7 +180,7 @@ static void rebuild_nde_locked(void) {
     if (!inst) {
         os_log_error(gLog, "CSKeywordAnalyzerNDEAPI initWithBlob failed (%ld bytes)", (long)blob.length);
         gNDEUnavailable = YES;
-        gAVTE = 0;
+        disable_voice_trigger_locked();
         return;
     }
     gNDEUnavailable = NO;
@@ -304,7 +318,7 @@ static void *tap_thread_main(void *arg) {
                             pthread_mutex_lock(&gLock);
                             gNDEUnavailable = YES;
                             gNDE = nil;
-                            gAVTE = 0;
+                            disable_voice_trigger_locked();
                             pthread_mutex_unlock(&gLock);
                             dispatch_async(gNotifyQueue, ^{   // this thread cannot wait for its own end
                                 pthread_mutex_lock(&gLock);
@@ -397,8 +411,7 @@ static void update_tap_state_locked(void) {
             // Scrub buffered PCM from RAM whenever capture is inactive.
             erhai_aop_ring_clear(&gRing16);
             atomic_store_explicit(&gRing16WritePos, 0, memory_order_release);
-            gLastTriggerHost = 0;
-            gLastTriggerRingStart = 0;
+            clear_trigger_locked();
         }
         return;
     }
@@ -756,12 +769,12 @@ static OSStatus Erhai_GetPropertyData(AudioServerPlugInDriverRef inDriver, Audio
             case kProp_AOSR: *(UInt32 *)outData = ERHAI_AOP_SAMPLE_RATE; *outDataSize = 4; return 0;
             case kProp_AVTA: {
                 pthread_mutex_lock(&gLock);
-                const uint64_t trigStart = gLastTriggerRingStart;
-                const uint32_t maxPast = gDMPD;
-                pthread_mutex_unlock(&gLock);
                 const uint64_t wp = atomic_load_explicit(&gRing16WritePos, memory_order_acquire);
-                uint64_t avail = (wp > trigStart) ? (wp - trigStart) : 0;
-                if (avail > maxPast) avail = maxPast;
+                const uint64_t nowNs = mach_absolute_time() * gTimebase.numer / gTimebase.denom;
+                const uint64_t trigNs = gLastTriggerHost * gTimebase.numer / gTimebase.denom;
+                const uint64_t avail = erhai_aop_past_data_avail(
+                    wp, gDPEL, gLastTriggerHost, gLastTriggerRingStart, nowNs, trigNs, gDMPD);
+                pthread_mutex_unlock(&gLock);
                 *(UInt32 *)outData = (UInt32)avail;
                 *outDataSize = 4; return 0;
             }
@@ -845,16 +858,13 @@ static OSStatus Erhai_SetPropertyData(AudioServerPlugInDriverRef inDriver, Audio
                 if (inDataSize == 4) {
                     const UInt32 wantEnable = *(const UInt32 *)inData;
                     if (wantEnable != 0 && (gNDEUnavailable || gNDE == nil)) {
-                        gAVTE = 0;
+                        disable_voice_trigger_locked();
                         update_tap_state_locked();
                         pthread_mutex_unlock(&gLock);
                         return kAudioHardwareUnsupportedOperationError;
                     }
                     gAVTE = wantEnable;
-                    if (gAVTE == 0 && gAVTO) {
-                        CFRelease(gAVTO);
-                        gAVTO = NULL;
-                    }
+                    if (gAVTE == 0) clear_trigger_locked();
                     update_tap_state_locked();
                     notify_prop_changed(kProp_AVTE);
                 }

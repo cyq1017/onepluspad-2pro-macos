@@ -135,6 +135,22 @@ int main(void) {
     check("recent hit keeps a nonzero anchor",
           erhai_aop_read_anchor(wp, true, hit, 1, hit + 1, hit) == 1);
 
+    // 10. kProp_AVTA availability matches erhai_aop_read_anchor validity.
+    check("avta is 0 with no trigger",
+          erhai_aop_past_data_avail(wp, true, 0, 0, hit + 1, 0, 48000) == 0);
+    check("avta is 0 when past data disabled",
+          erhai_aop_past_data_avail(wp, false, hit, 0, hit + 1, hit, 48000) == 0);
+    check("avta is 0 when trigger expired",
+          erhai_aop_past_data_avail(wp, true, hit, 0, hit + kPastDataValidityNs, hit, 48000) == 0);
+    check("avta is 0 when now <= trigNs",
+          erhai_aop_past_data_avail(wp, true, hit, 0, hit, hit, 48000) == 0);
+    check("avta is 0 when wp <= triggerStart",
+          erhai_aop_past_data_avail(10, true, hit, 10, hit + 1, hit, 48000) == 0);
+    check("avta reports frame-0 hit capped by maxPast",
+          erhai_aop_past_data_avail(60000, true, hit, 0, hit + 1, hit, 48000) == 48000);
+    check("avta reports nonzero anchor delta",
+          erhai_aop_past_data_avail(wp, true, hit, 1000, hit + 1, hit, 48000) == wp - 1000);
+
     if (failures) return EXIT_FAILURE;
     printf("aop ring buffer: ok\n");
     return 0;
