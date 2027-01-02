@@ -891,6 +891,19 @@ struct EncSettings {
       outVal = p.string(cabac ? "CABAC" : "CAVLC");
       return 0;
     }
+    if (!strcmp(key, "EnableUserRefForFacetime")) {
+      outVal = p.boolean(clientControl);
+      return 0;
+    }
+    if (!strcmp(key, "UseLongTermReference")) {
+      outVal = p.boolean(longTerm);
+      return 0;
+    }
+    if (!strcmp(key, "NumberOfTemporalLayers")) {
+      if (!layers) return -12900;
+      outVal = p.integer(int64_t(layers));
+      return 0;
+    }
     return -12900;
   }
 };

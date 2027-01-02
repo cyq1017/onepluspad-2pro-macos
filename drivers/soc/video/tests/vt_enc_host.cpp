@@ -259,6 +259,7 @@ void testInventoryAndProperties()
       assert(cp.copyProperty("ColorPrimaries", false, out, node) == -12900);
       assert(cp.copyProperty("TransferFunction", false, out, node) == -12900);
       assert(cp.copyProperty("YCbCrMatrix", false, out, node) == -12900);
+      assert(cp.copyProperty("NumberOfTemporalLayers", false, out, node) == -12900);
 
       Plist ap;
       const int drItems[2] = {ap.integer(2500000), ap.realBits(0x3ff0000000000000ull)};
@@ -278,6 +279,12 @@ void testInventoryAndProperties()
       assert(pv.parse(abuf, alen) && cp.applyProperty("TransferFunction", pv, pv.topObject) == 0);
       Plist mat; alen = mat.write(mat.string("ITU_R_2020"), abuf, sizeof abuf);
       assert(pv.parse(abuf, alen) && cp.applyProperty("YCbCrMatrix", pv, pv.topObject) == 0);
+      Plist eur; alen = eur.write(eur.boolean(true), abuf, sizeof abuf);
+      assert(pv.parse(abuf, alen) && cp.applyProperty("EnableUserRefForFacetime", pv, pv.topObject) == 0);
+      Plist ltr; alen = ltr.write(ltr.boolean(true), abuf, sizeof abuf);
+      assert(pv.parse(abuf, alen) && cp.applyProperty("UseLongTermReference", pv, pv.topObject) == 0);
+      Plist ntl; alen = ntl.write(ntl.integer(2), abuf, sizeof abuf);
+      assert(pv.parse(abuf, alen) && cp.applyProperty("NumberOfTemporalLayers", pv, pv.topObject) == 0);
 
       auto readBack = [&](const char *k, std::vector<uint8_t> &rawOut) -> PlistView {
         Plist out;
@@ -333,6 +340,35 @@ void testInventoryAndProperties()
         assert(rv2.asString(rv2.topObject, sbuf, sizeof sbuf) && !strcmp(sbuf, "SMPTE_ST_2084_PQ"));
         auto rv3 = readBack("YCbCrMatrix", tmp3);
         assert(rv3.asString(rv3.topObject, sbuf, sizeof sbuf) && !strcmp(sbuf, "ITU_R_2020"));
+      }
+      {
+        std::vector<uint8_t> tmp1, tmp2, tmp3;
+        bool bv = false;
+        int64_t iv = 0;
+        auto rv1 = readBack("EnableUserRefForFacetime", tmp1);
+        assert(rv1.asBool(rv1.topObject, bv) && bv);
+        auto rv2 = readBack("UseLongTermReference", tmp2);
+        assert(rv2.asBool(rv2.topObject, bv) && bv);
+        auto rv3 = readBack("NumberOfTemporalLayers", tmp3);
+        assert(rv3.asInt(rv3.topObject, iv) && iv == 2);
+      }
+      // Every key advertised in supportedProperties (H.264 and HEVC) must be handled by copyProperty when configured.
+      for (bool hevc : {false, true}) {
+        Plist sp;
+        const int spNode = supportedProperties(sp, hevc);
+        uint8_t sbuf[4096];
+        const uint32_t slen = sp.write(spNode, sbuf, sizeof sbuf);
+        assert(slen > 0);
+        PlistView spv;
+        assert(spv.parse(sbuf, slen));
+        uint32_t count = 0;
+        assert(spv.forEachDict(spv.topObject, [&](const char *k, uint64_t) -> bool {
+          ++count;
+          Plist outOne;
+          int nOne = -1;
+          assert(cp.copyProperty(k, hevc, outOne, nOne) == 0);
+          return true;
+        }) && count > 0);
       }
     }
   }
