@@ -4,6 +4,7 @@
 #import <AppKit/AppKit.h>
 #import <CoreBluetooth/CoreBluetooth.h>
 #include <IOKit/IOKitLib.h>
+#include <notify.h>
 #include "PenSession.h"
 
 // Bluetooth Core 5.4, Vol 3, Part C, Appendix A: scan_fast_period, the window of a scan the user started.
@@ -52,6 +53,7 @@ static void chargerMessage(void *pen, io_service_t service, natural_t type, void
     unsigned acknowledged;
     io_service_t charger;
     io_object_t interest;
+    int scanTypeToken;
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
@@ -61,6 +63,10 @@ static void chargerMessage(void *pen, io_service_t service, natural_t type, void
     IONotificationPortRef port = IONotificationPortCreate(kIOMainPortDefault);
     IONotificationPortSetDispatchQueue(port, dispatch_get_main_queue());
     IOServiceAddInterestNotification(port, charger, kIOGeneralInterest, chargerMessage, (__bridge void *)self, &interest);
+    notify_register_dispatch(kPenScanTypeChangedNotification, &scanTypeToken, dispatch_get_main_queue(), ^(int token) {
+        (void)token;
+        [self send:(PenFrames){0}];
+    });
     [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:NSWorkspaceDidWakeNotification object:nil queue:nil
                                                             usingBlock:^(NSNotification *n) { (void)n; [self send:penActivate(&self->session)]; }];
     [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskTabletProximity handler:^(NSEvent *event) {
@@ -207,7 +213,11 @@ static void chargerMessage(void *pen, io_service_t service, natural_t type, void
 }
 
 - (void)peripheral:(CBPeripheral *)p didUpdateNotificationStateForCharacteristic:(CBCharacteristic *)c error:(NSError *)error {
-    (void)c;
+    if (error || !c.isNotifying) {
+        [self record:@"could not subscribe to pen commands" error:error];
+        [central cancelPeripheralConnection:p];
+        return;
+    }
     NSUserDefaults *store = NSUserDefaults.standardUserDefaults;
     penLinked(&session, [p.identifier isEqual:self.remembered] ? (int)[store integerForKey:@"PenType"] : 0);
     [store setObject:p.identifier.UUIDString forKey:@"Pen"];

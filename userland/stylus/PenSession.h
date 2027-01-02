@@ -18,6 +18,7 @@ extern "C" {
 // Device Information Service, Firmware Revision String (Bluetooth SIG assigned numbers).
 #define kPenDeviceInformation "180A"
 #define kPenFirmwareRevision "2A26"
+#define kPenScanTypeChangedNotification "org.erhai.pen.scan-type-changed"
 
 typedef struct {
     uint8_t size, bytes[5];

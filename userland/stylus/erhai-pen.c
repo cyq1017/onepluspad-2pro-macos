@@ -3,6 +3,7 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
 #include <libproc.h>
+#include <notify.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/sysctl.h>
@@ -90,6 +91,8 @@ static int choose(io_service_t touch, int choice) {
         fprintf(stderr, "Pen request failed: 0x%x\n", rc);
         return 1;
     }
+    if (!type) IORegistryEntrySetCFProperty(touch, CFSTR("ErhaiPenInUse"), kCFBooleanFalse);
+    notify_post(kPenScanTypeChangedNotification);
     if (attached) puts("The pen is attached; this applies once it is lifted.");
     else if (choice < 0 && !type) puts("No pen has told its type yet; this applies once one connects.");
     return 0;

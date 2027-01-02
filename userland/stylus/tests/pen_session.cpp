@@ -76,4 +76,12 @@ int main() {
     receive(s, {0x2c, 0x06, 1, 5, 0x4d, 0x45, 0x04, 0x00, 0x12});
     assert(s.type == 5);
     assert(std::string(s.firmware) == "4D45.04.00.12");
+
+    // User forcing scan off clears ErhaiPenInUse even while linked; forcing a type re-enables it only when linked and not resting.
+    assert(!penInUse(&s, penScanType(s.docked, 0, s.type)));
+    assert(penInUse(&s, penScanType(s.docked, 2, s.type)));
+    receive(s, {0x2c, 0x90, 1, 1, 0});
+    assert(!penInUse(&s, penScanType(s.docked, 2, s.type)));
+    receive(s, {0x2c, 0x90, 1, 1, 1});
+    assert(penInUse(&s, penScanType(s.docked, -1, s.type)));
 }
