@@ -110,6 +110,9 @@ def parse_version(text):
     return tuple(int(part) for part in match.groups()) if match else None
 
 
+NET_GUARD = runpy.run_path(str(REPO / 'tools/build-support/net_guard.py'))
+
+
 def latest_release(releases_url=RELEASES_API):
     """Newest non-draft release from the GitHub Releases list (/releases/latest skips the pre-releases before 1.0.0)
     that publishes installer.img with its digest, or None."""
@@ -117,7 +120,7 @@ def latest_release(releases_url=RELEASES_API):
         releases_url,
         headers={'Accept': 'application/vnd.github+json', 'User-Agent': 'onepluspad-2pro-macos'},
     )
-    with urllib.request.urlopen(request, timeout=RELEASE_TIMEOUT) as response:
+    with NET_GUARD['open_url'](request, timeout=RELEASE_TIMEOUT, allow_mirrors=False) as response:
         entries = json.loads(response.read().decode('utf-8'))
     best = None
     for entry in entries if isinstance(entries, list) else ():

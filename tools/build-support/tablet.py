@@ -43,6 +43,7 @@ import urllib.request
 
 REPO = Path(__file__).resolve().parents[2]
 SUPPORT = REPO / 'tools/build-support'
+NET_GUARD = runpy.run_path(str(SUPPORT / 'net_guard.py'))
 sys.path.insert(0, str(REPO / 'image'))
 import apfs_vm  # noqa: E402
 import build_volumes  # noqa: E402
@@ -183,12 +184,12 @@ def routes(url, relays, first=None):
         began = time.monotonic()
         request = urllib.request.Request(prefix + url, headers={'Range': f'bytes=0-{SAMPLE - 1}'})
         try:
-            with urllib.request.urlopen(request, timeout=SAMPLE_SECONDS) as stream:
+            with NET_GUARD['open_url'](request, timeout=SAMPLE_SECONDS) as stream:
                 size = 0
                 while stream.status == 206 and time.monotonic() - began < SAMPLE_SECONDS and (block := stream.read1(READ)):
                     size += len(block)
                     brought[prefix] = size / (time.monotonic() - began)
-        except (OSError, http.client.HTTPException) as error:
+        except (OSError, http.client.HTTPException, NET_GUARD['LoopbackAddressError']) as error:
             print(f'{prefix or GITHUB}: {error}', flush=True)
     samples = [threading.Thread(target=sample, args=(prefix,), daemon=True) for prefix in ('', *relays)]
     for thread in samples:
@@ -239,7 +240,7 @@ class Piece(threading.Thread):
         at = self.first + len(self.data)
         request = urllib.request.Request(self.url, headers={'Range': f'bytes={at}-{self.first + PIECE - 1}'})
         try:
-            stream = urllib.request.urlopen(request, timeout=self.timeout)
+            stream = NET_GUARD['open_url'](request, timeout=self.timeout)
         except urllib.error.HTTPError as error:
             if error.code != 416 or not at:
                 raise
@@ -272,6 +273,9 @@ class Piece(threading.Thread):
             before = len(self.data)
             try:
                 return self.persistent(self.take)
+            except NET_GUARD['LoopbackAddressError'] as error:
+                self.error = error
+                return
             except OSError as error:
                 if isinstance(error, urllib.error.HTTPError) or len(self.data) <= before:
                     self.error = error
@@ -327,6 +331,8 @@ def _download(url, destination, progress, check, tries, timeout):
                 continue
             if error := first.error:
                 progress.add(-told)   # the next source counts what the part holds itself
+                if isinstance(error, NET_GUARD['LoopbackAddressError']):
+                    raise error
                 raise OSError(f'{destination.name}: the download keeps failing ({error}); check the network and try again, it '
                               f'goes on after {done / MIB:.0f} MiB') from error
             pieces.pop(0)

@@ -252,7 +252,7 @@ class ReleaseAssets(unittest.TestCase):
             self.assertEqual(len(self.server.asked), self.aea.RETRIES)
             self.server.content = whole
         self.server.ranges, self.server.content = True, b''   # 416 for a file nothing is known of
-        with self.assertRaisesRegex(OSError, 'Requested Range Not Satisfiable'):
+        with self.assertRaisesRegex(OSError, 'Range Not Satisfiable'):
             self.get()
 
     def test_the_next_source_goes_on_where_one_failed(self):
@@ -295,7 +295,7 @@ class ReleaseAssets(unittest.TestCase):
             now.calls = getattr(now, 'calls', 0) + 1
             return now.calls
         url = 'https://github.com/o/r/releases/download/v1/installer.img'
-        with mock.patch.object(ASSEMBLY['urllib'].request, 'urlopen', ask), \
+        with mock.patch.dict(ASSEMBLY['NET_GUARD'], open_url=ask), \
                 mock.patch.dict(ASSEMBLY['routes'].__globals__, time=mock.Mock(monotonic=clock)):
             relays = ['https://b/', *page, 'https://a/']
             self.assertEqual(ASSEMBLY['routes'](url, relays), ['https://a/', 'https://b/', ''])
@@ -512,6 +512,146 @@ class SessionProxy(unittest.TestCase):
 
     def test_a_network_without_dns_is_reported(self):
         self.assertEqual(self.join('', ssid='no-dns'), 'dns')
+
+
+class LoopbackAddressGuard(unittest.TestCase):
+    def setUp(self):
+        self.guard = ASSEMBLY['NET_GUARD']
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+
+    @staticmethod
+    def addrinfo(*ips):
+        return [(0, 0, 0, '', (ip, 443)) for ip in ips]
+
+    def test_loopback_and_unspecified_only_fail_immediately(self):
+        err_cls = self.guard['LoopbackAddressError']
+        for ips in (('127.0.0.1',), ('127.0.0.1', '127.0.0.1'), ('::1',), ('0.0.0.0',), ('::',), ('127.0.0.1', '::1')):
+            calls = []
+
+            def resolve(host, port, type=0):
+                calls.append(host)
+                return self.addrinfo(*ips)
+            with mock.patch('urllib.request.getproxies', return_value={}), \
+                    mock.patch('urllib.request.proxy_bypass', return_value=False), \
+                    mock.patch('socket.getaddrinfo', side_effect=resolve):
+                with self.assertRaises(err_cls) as caught:
+                    self.guard['check_host']('https://release-assets.githubusercontent.com/a')
+            self.assertEqual(calls, ['release-assets.githubusercontent.com'])
+            msg = str(caught.exception)
+            self.assertIn('release-assets.githubusercontent.com', msg)
+            self.assertIn('HTTP proxy', msg)
+            self.assertLessEqual(len(msg), 300)
+
+    def test_mixed_ip_proxy_and_literal_are_allowed(self):
+        with mock.patch('urllib.request.getproxies', return_value={}), \
+                mock.patch('urllib.request.proxy_bypass', return_value=False), \
+                mock.patch('socket.getaddrinfo', return_value=self.addrinfo('127.0.0.1', '140.82.121.3')):
+            self.guard['check_host']('https://github.com/a')
+        with mock.patch('urllib.request.getproxies', return_value={'https': 'http://127.0.0.1:7890'}), \
+                mock.patch('urllib.request.proxy_bypass', return_value=False), \
+                mock.patch('socket.getaddrinfo', return_value=self.addrinfo('127.0.0.1')):
+            self.guard['check_host']('https://release-assets.githubusercontent.com/a')
+        with mock.patch('urllib.request.getproxies', return_value={}), \
+                mock.patch('urllib.request.proxy_bypass', return_value=False), \
+                mock.patch('socket.getaddrinfo', side_effect=AssertionError('literal must not resolve')):
+            self.guard['check_host']('http://127.0.0.1:8080/asset')
+            self.guard['check_host']('http://[::1]:8080/asset')
+        with mock.patch('urllib.request.getproxies', return_value={'https': 'http://127.0.0.1:7890'}), \
+                mock.patch('urllib.request.proxy_bypass', side_effect=lambda h: h == 'github.com:443'), \
+                mock.patch('socket.getaddrinfo', return_value=self.addrinfo('127.0.0.1')):
+            with self.assertRaises(self.guard['LoopbackAddressError']):
+                self.guard['check_host']('https://github.com/a', allow_mirrors=False)
+
+    def test_open_url_checks_initial_host_and_installs_redirect_handler(self):
+        err_cls = self.guard['LoopbackAddressError']
+        req = urllib.request.Request('https://github.com/o/r/releases/download/v1/a')
+        with mock.patch('urllib.request.getproxies', return_value={}), \
+                mock.patch('urllib.request.proxy_bypass', return_value=False), \
+                mock.patch('socket.getaddrinfo', return_value=self.addrinfo('127.0.0.1')), \
+                mock.patch('urllib.request.build_opener', side_effect=AssertionError('must not open')):
+            with self.assertRaises(err_cls) as caught:
+                self.guard['open_url'](req, timeout=5, allow_mirrors=False)
+        self.assertNotIn('allow mirrors', str(caught.exception))
+        opener = mock.Mock()
+        with mock.patch('urllib.request.getproxies', return_value={}), \
+                mock.patch('urllib.request.proxy_bypass', return_value=False), \
+                mock.patch('socket.getaddrinfo', return_value=self.addrinfo('140.82.121.3')), \
+                mock.patch('urllib.request.build_opener', return_value=opener) as build:
+            self.guard['open_url'](req, timeout=5)
+        self.assertIsInstance(build.call_args.args[0], self.guard['_RedirectHandler'])
+        opener.open.assert_called_once_with(req, timeout=5)
+
+    def test_redirect_to_loopback_closes_response_and_raises(self):
+        err_cls = self.guard['LoopbackAddressError']
+        handler = self.guard['_RedirectHandler']()
+        fp = mock.Mock()
+        req = urllib.request.Request('https://github.com/o/r/releases/download/v1/a')
+        with mock.patch('urllib.request.getproxies', return_value={}), \
+                mock.patch('urllib.request.proxy_bypass', return_value=False), \
+                mock.patch('socket.getaddrinfo', return_value=self.addrinfo('127.0.0.1', '::1')):
+            with self.assertRaises(err_cls) as caught:
+                handler.redirect_request(req, fp, 302, 'Found', {}, 'https://release-assets.githubusercontent.com/a')
+        fp.close.assert_called_once()
+        self.assertIn('release-assets.githubusercontent.com', str(caught.exception))
+
+    def test_download_fails_fast_without_wrapping_or_retrying(self):
+        err_cls = self.guard['LoopbackAddressError']
+        calls = []
+
+        def fake_open(request, timeout):
+            calls.append(request.full_url)
+            self.guard['check_host'](request.full_url)
+            raise AssertionError('should not open')
+
+        class Progress:
+            def add(self, n):
+                return True
+
+        with mock.patch.dict(self.guard, open_url=fake_open), \
+                mock.patch('urllib.request.getproxies', return_value={}), \
+                mock.patch('urllib.request.proxy_bypass', return_value=False), \
+                mock.patch('socket.getaddrinfo', return_value=self.addrinfo('127.0.0.1')):
+            with self.assertRaises(err_cls) as caught:
+                ASSEMBLY['download']('https://release-assets.githubusercontent.com/asset',
+                                     self.dir / 'asset', Progress(), lambda p: None)
+        self.assertEqual(calls, ['https://release-assets.githubusercontent.com/asset'])
+        self.assertNotIn('the download keeps failing', str(caught.exception))
+        self.assertLessEqual(len(str(caught.exception)), 300)
+
+    def test_routes_skips_loopback_source_and_keeps_mirror(self):
+        class DataStream:
+            status = 206
+
+            def __init__(self):
+                self.sent = False
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+            def read1(self, n):
+                if self.sent:
+                    return b''
+                self.sent = True
+                return b'x' * 64
+
+        def fake_open(request, timeout):
+            self.guard['check_host'](request.full_url)
+            return DataStream()
+
+        def resolve(host, port, type=0):
+            return self.addrinfo('127.0.0.1' if host == 'github.com' else '203.0.113.10')
+
+        url = 'https://github.com/o/r/releases/download/v1/installer.img'
+        with mock.patch.dict(self.guard, open_url=fake_open), \
+                mock.patch('urllib.request.getproxies', return_value={}), \
+                mock.patch('urllib.request.proxy_bypass', return_value=False), \
+                mock.patch('socket.getaddrinfo', side_effect=resolve):
+            self.assertEqual(ASSEMBLY['routes'](url, ['https://mirror.example/']), ['https://mirror.example/'])
 
 
 if __name__ == '__main__':

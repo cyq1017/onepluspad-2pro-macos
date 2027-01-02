@@ -1095,7 +1095,7 @@ run = "python3 tests/image/test_seed_settings.py"
 
 [[test]]
 name = "tablet-assembly"
-paths = ["tests/image/test_tablet_assembly.py", "image/apfs_vm.py", "image/system_disk.py", "image/build_volumes.py", "image/trust_gate.py", "tools/build-support/tablet.py", "tools/build-support/prebuilt.py", "tools/fetch-inputs.py", "tools/build"]
+paths = ["tests/image/test_tablet_assembly.py", "image/apfs_vm.py", "image/system_disk.py", "image/build_volumes.py", "image/trust_gate.py", "tools/build-support/tablet.py", "tools/build-support/net_guard.py", "tools/build-support/prebuilt.py", "tools/fetch-inputs.py", "tools/build"]
 run = "python3 tests/image/test_tablet_assembly.py"
 
 [[test]]
@@ -1960,7 +1960,7 @@ mkdir "$OUT/sys"
 
 [[test]]
 name = "erhai-update"
-paths = ["tests/tools/test_erhai_update.py", "userland/update/", "tools/build-support/tablet.py", "tools/build-support/utilities.py"]
+paths = ["tests/tools/test_erhai_update.py", "userland/update/", "tools/build-support/tablet.py", "tools/build-support/net_guard.py", "tools/build-support/utilities.py"]
 run = "python3 tests/tools/test_erhai_update.py"
 
 [[test]]
@@ -1985,12 +1985,12 @@ run = "python3 tests/installer/test_slots.py"
 
 [[test]]
 name = "installer-tablet"
-paths = ["tests/reuse.py", "tests/installer/test_tablet.py", "tests/installer/test_install.py", "tools/installer/", "tools/build-support/tablet.py", "tools/boot-hook.py", "boot/menu/", "boards/erhai/board.toml"]
+paths = ["tests/reuse.py", "tests/installer/test_tablet.py", "tests/installer/test_install.py", "tools/installer/", "tools/build-support/tablet.py", "tools/build-support/net_guard.py", "tools/boot-hook.py", "boot/menu/", "boards/erhai/board.toml"]
 run = "python3 tests/installer/test_tablet.py"
 
 [[test]]
 name = "installer-network"
-paths = ["tests/installer/test_network.py", "tools/installer/setup_server.py", "boot/installer/erhai-net", "boot/installer/erhai-self-image", "tools/boot-hook.py", "tools/build-support/tablet.py", "tools/fetch-inputs.py", "tools/apple_aea.py"]
+paths = ["tests/installer/test_network.py", "tools/installer/setup_server.py", "boot/installer/erhai-net", "boot/installer/erhai-self-image", "tools/boot-hook.py", "tools/build-support/tablet.py", "tools/build-support/net_guard.py", "tools/fetch-inputs.py", "tools/apple_aea.py"]
 run = "python3 tests/installer/test_network.py"
 
 [[test]]

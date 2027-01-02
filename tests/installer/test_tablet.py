@@ -2677,7 +2677,7 @@ class SelfUpdate(InstalledTablet):
         releases = [release('v0.18.0', draft=True), release('v0.17.12', digest=None), release('v0.17.11', 'other.img'),
                     release('v0.17.9'), release('v0.17.10'), release('nightly')]
         for entries, want in ((releases, '0.17.10'), ([], None)):
-            with mock.patch.object(tablet.urllib.request, 'urlopen', return_value=io.BytesIO(json.dumps(entries).encode())):
+            with mock.patch.dict(tablet.NET_GUARD, open_url=lambda request, timeout, **kwargs: io.BytesIO(json.dumps(entries).encode())):
                 got = tablet.latest_release()
             self.assertEqual(got and got['version'], want)
             self.assertEqual(got and got['sha256'], want and 'a' * 64)
