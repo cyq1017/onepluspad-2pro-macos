@@ -230,7 +230,7 @@ ESP 上放一份同样的安装环境（`EFI/erhai-installer/<版本>-<initramfs
 
 不含 Android 时，这份环境还是关机充电的画面。平板因为插上充电器而开机、又没有按音量键时，启动菜单直接启动这一项，在内核命令行上加 `erhai.charging`。充电由 ADSP 上的固件完成，它要由操作系统加载，所以这个画面不在 UEFI 里。画面显示电量，60 秒没有触摸就关掉背光；按电源键重启进入默认系统，拔掉充电器 10 秒后关机。
 
-安装、更新和“检查新版本”用同一个函数换这份环境：先看 ESP 放不放得下，把新的一份整套写进它自己的目录并读回核对，再用一次改名换掉 `EFI/UniXNU/unixnu.toml`，让“安装与更新”指向新目录，最后删掉旧目录。在哪一步断电，这一项指的都是完整的一份。“检查新版本”从 GitHub 的发布列表里找比正在运行的更新的一版，`installer.img` 按那一版的 `PREBUILT-SHA256SUMS` 核对，再由 `erhai-self-image --any` 检查格式后解出；它只写 ESP，并记下一次性启动请求 `update`。换 macOS 的启动文件和系统，由新版本的环境自己做。
+平板上的安装、更新和“检查新版本”用同一个函数换这份环境：先看 ESP 放不放得下，把新的一份整套写进它自己的目录并读回核对，再用一次改名换掉 `EFI/UniXNU/unixnu.toml`，让“安装与更新”指向新目录，最后删掉旧目录。在哪一步断电，这一项指的都是完整的一份。“检查新版本”从 GitHub 的发布列表里找比正在运行的更新的一版，`installer.img` 按那一版的 `PREBUILT-SHA256SUMS` 核对，再由 `erhai-self-image --any` 检查格式后解出；它只写 ESP，并记下一次性启动请求 `update`。换 macOS 的启动文件和系统，由新版本的环境自己做。
 
 一次性启动请求 `update` 的意思是“用户刚刚确认过更新”：菜单直接启动这份环境，在内核命令行上加 `erhai.update`。环境不记进度，每次都从三样东西算出下一步：已装的版本、自己的版本、macOS 数据卷上 `/private/var/db/erhai-update/` 里的更新包（新版本的 `installer.img`，以及不换 macOS 的更新要用的几个文件）。
 
@@ -278,7 +278,7 @@ ESP 上放一份同样的安装环境（`EFI/erhai-installer/<版本>-<initramfs
 
 **恢复 Android**：先刷回原厂的三个启动分区，再还原分区表、擦除 `userdata` 和 `metadata`。备份在 ESP 上，还原分区表会覆盖 ESP，所以顺序是这样：刷完启动分区、还原分区表之前复位，ESP 还在，可以再来一次。电脑路线是同一个顺序。备份里的 `vendor_boot` 要和 A 槽 vbmeta 描述的一致，否则不写。前 14 个分区的类型和属性随 Android 更新变化，保持现在的样子。Android 在 B 槽时不写启动分区，平板停在 fastboot，由用户运行 `fastboot --set-active=b`：它改每个 A/B 分区的属性和 UFS 的启动 LUN，安装器只改 `boot_a` 一项。
 
-**电脑路线**：安装环境经 USB ACM 串口执行电脑发来的命令，电脑 900 秒没有发来命令就回到 fastboot。备份下载到电脑的 `--work`；改分区表之前先把安装环境写进 `boot_a`，之后任何复位都进入只读的安装环境；写 `boot_a` 之前用 `fastboot boot` 试启动最终的启动镜像，读 `macos_nvram` 里的启动守卫计数确认默认系统到了桌面才写；续跑状态在 `--work/install-state.json`。
+**电脑路线**：安装环境经 USB ACM 串口执行电脑发来的命令，电脑 900 秒没有发来命令就回到 fastboot。它不写 `EFI/erhai-installer/`，也不在 `EFI/UniXNU/unixnu.toml` 里加“安装与更新”（`tools/installer-pack` 和 `tools/installer/main.py` 都不调用 `set_installer`）。备份下载到电脑的 `--work`；改分区表之前先把安装环境写进 `boot_a`，之后任何复位都进入只读的安装环境；写 `boot_a` 之前用 `fastboot boot` 试启动最终的启动镜像，读 `macos_nvram` 里的启动守卫计数确认默认系统到了桌面才写；续跑状态在 `--work/install-state.json`。
 
 ## 仓库布局与改动位置
 

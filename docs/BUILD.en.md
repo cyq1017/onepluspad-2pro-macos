@@ -20,7 +20,7 @@ Only the `bundle` target accepts `--prebuilt` and `--from-source`; every other t
 
 ## Preparing the computer route
 
-The computer route runs the same flow code as the installer on the tablet: `tools/build` on the computer assembles a bundle, and `tools/install` drives `installer.img`, booted temporarily on the tablet, over the USB serial port, writing the same partitions as an installation on the tablet. It also does what the tablet's installer does not: put extra files in the system, and install versions built from source.
+The computer route runs the same flow code as the installer on the tablet: `tools/build` on the computer assembles a bundle, and `tools/install` drives `installer.img`, booted temporarily on the tablet, over the USB serial port, writing the same system partitions, except that it does not write the installer environment `EFI/erhai-installer/` to the ESP or add the "Install and update" boot menu entry (see [Upgrading from a computer](#upgrading-from-a-computer)). It also does what the tablet's installer does not: put extra files in the system, and install versions built from source.
 
 ### Build computer
 
@@ -385,7 +385,7 @@ On an error the output ends with a Python error; the useful part is the last lin
 
 ### After installation
 
-- **Boot**: the `macos` layout starts macOS directly; multi-boot layouts show the boot menu and start macOS after 5 seconds.
+- **Boot**: the `macos` layout starts macOS directly; multi-boot layouts show the boot menu and start macOS after 5 seconds. A computer installation does not add "Install and update"; see [Updating on the tablet](INSTALL.en.md#updating-on-the-tablet) when you want it.
 - **Account**: logs in automatically as `erhai`, password `yzddmr6`, an administrator. Change the password by running `passwd` in Terminal.
 - **Version**: in Terminal, `sw_vers` must show `ProductVersion` `27.3.1` and `BuildVersion` `26C91`; `ioreg -p IODeviceTree -n chosen -r -l | grep system-firmware-version` shows this project's version and a 12-digit commit.
 - **Sensors**: if the installation printed `WARNING No sensor pack was built`, automatic brightness and rotation are off. Running an [upgrade](#upgrading-with-update) once with the same bundle adds the pack; the warning prints that command.
@@ -416,7 +416,7 @@ None of this writes `boot_a`.
 
 ## Upgrading from a computer
 
-A tablet installed from a release does not need this chapter: from 1.3.0 on it upgrades on the macOS desktop, see [Updating on the tablet](INSTALL.en.md#updating-on-the-tablet). This chapter is about upgrading with a bundle of your own.
+A tablet installed from a release does not need this chapter: from 1.3.0 on it upgrades on the macOS desktop, see [Updating on the tablet](INSTALL.en.md#updating-on-the-tablet). Installing from a computer or upgrading with `tools/install update` never writes `EFI/erhai-installer/` or adds "Install and update" to the boot menu; to add it, run `fastboot boot` on the new version's `installer.img` once and choose "Update to N" (not a reinstallation). This chapter is about upgrading with a bundle of your own.
 
 Every upgrade starts with these three steps:
 
@@ -462,7 +462,7 @@ python3 tools/install update --serial SERIAL --bundle ~/erhai-macos/build/bundle
 | `BOOT.BIN`, `UniXNU.efi` on the ESP | The old ones are renamed to `BOOT.PREV.BIN` and `UniXNU.prev.efi`, then the new ones take their names; when the system is replaced, `BOOT.PREV.BIN` is removed instead (it is for the old system); a `BOOT.BIN` whose last start did not reach the desktop is not kept when there is a `BOOT.PREV.BIN`, which then stays |
 | `VERSION`, `Ext4Dxe.efi`, `EFI/DARWIN/scan/` (the scan of the system) on the ESP | Replaced |
 | `boot_a` | Left alone when it matches the new bundle; otherwise the new boot image is trial-booted first and written only once the system starts, then read back in full; on failure the old `boot_a` and ESP files are restored. Either way it is [marked as started successfully](INSTALL.en.md#partitions-written) |
-| Menu configuration `EFI/UniXNU/unixnu.toml`, the tablet's identity, the sensor calibration pack | Kept; a missing sensor calibration pack is added |
+| Menu configuration `EFI/UniXNU/unixnu.toml`, the tablet's identity, the sensor calibration pack | Kept; a missing sensor calibration pack is added. `EFI/erhai-installer/` is not written, and "Install and update" is not added to the boot menu |
 | Data volume (your files and settings), NVRAM, Android, Linux, the partition layout | Not touched by `update`. On the first start of a new system, the Data volume follows the system's template of it: what System Integrity Protection reserves for Apple's installers (such as `/Library/Apple`) becomes the template's, and elsewhere only entries the Data volume lacks are added, nothing it has changed |
 
 The ESP files it replaces are first saved to `--work/update-backup/<time>/`, so the same `--work` can serve every upgrade. It ends with a line such as `ESP boot components updated. boot_a and the Data volume were not written.` and restarts the tablet into the new version. If it stops midway, run the same command again. The new ESP files are put on the ESP beside the old ones, as `.NEW`, before the system is switched; stopped after the switch, the next `update` finds them there and gives them their names. Stopped while replacing `boot_a`, which then holds the RAM installer or part of an image, it takes the previous `boot_a` from the backup in the same `--work` and finishes. With another `--work` it refuses and prints how to write the backup back.

@@ -20,7 +20,7 @@
 
 ## 电脑路线的准备
 
-电脑路线和平板上的安装器用同一份流程代码：电脑上的 `tools/build` 组装安装包，`tools/install` 经 USB 串口驱动平板上临时启动的 `installer.img`，写入的分区和平板安装相同。它还能做平板安装做不到的事：预置额外文件、安装从源码构建的版本。
+电脑路线和平板上的安装器用同一份流程代码：电脑上的 `tools/build` 组装安装包，`tools/install` 经 USB 串口驱动平板上临时启动的 `installer.img`，写入相同的系统分区，但不会把安装环境 `EFI/erhai-installer/` 写进 ESP，也不会在启动菜单里加上“安装与更新”（见[从电脑升级](#从电脑升级)）。它还能做平板安装做不到的事：预置额外文件、安装从源码构建的版本。
 
 ### 构建用的电脑
 
@@ -385,7 +385,7 @@ python3 tools/install --serial SERIAL --bundle ~/erhai-macos/build/bundle-macos 
 
 ### 装好以后
 
-- **开机**：`macos` 布局直接进 macOS；多系统布局显示启动菜单，5 秒后进 macOS。
+- **开机**：`macos` 布局直接进 macOS；多系统布局显示启动菜单，5 秒后进 macOS。电脑安装不会加上“安装与更新”，需要时见[在平板上更新](INSTALL.md#在平板上更新)。
 - **账户**：自动登录 `erhai`，密码 `yzddmr6`，是管理员。请在“终端”里运行 `passwd` 改掉密码。
 - **核对版本**：在“终端”里运行 `sw_vers`，`ProductVersion` 应为 `27.3.1`，`BuildVersion` 应为 `26C91`；运行 `ioreg -p IODeviceTree -n chosen -r -l | grep system-firmware-version`，显示本项目的版本号和 12 位提交号。
 - **传感器**：安装时打印过 `WARNING No sensor pack was built` 的，自动亮度和自动旋转是关的。用同一个安装包运行一次[升级](#用-update-升级)会补上，警告里给出了这条命令。
@@ -416,7 +416,7 @@ python3 tools/install --serial SERIAL --bundle ~/erhai-macos/build/bundle-macos 
 
 ## 从电脑升级
 
-用发布版安装的平板不需要这一节：从 1.3.0 起可以直接在 macOS 桌面上升级，见[在平板上更新](INSTALL.md#在平板上更新)。这里讲用自己构建的安装包升级。
+用发布版安装的平板不需要这一节：从 1.3.0 起可以直接在 macOS 桌面上升级，见[在平板上更新](INSTALL.md#在平板上更新)。不过从电脑安装或用 `tools/install update` 升级都不会写 `EFI/erhai-installer/`，启动菜单里也不会加上“安装与更新”；想要这项入口，要先对新版本的 `installer.img` 运行一次 `fastboot boot`，选“更新到 N”（不要选重装）。这里讲用自己构建的安装包升级。
 
 每次升级都先做这三步：
 
@@ -462,7 +462,7 @@ python3 tools/install update --serial SERIAL --bundle ~/erhai-macos/build/bundle
 | ESP 上的 `BOOT.BIN`、`UniXNU.efi` | 旧的先改名为 `BOOT.PREV.BIN`、`UniXNU.prev.efi`，新的再换上来；换了系统时改为删掉 `BOOT.PREV.BIN`（它配的是旧系统）；旧的 `BOOT.BIN` 上次启动没到桌面、又有 `BOOT.PREV.BIN` 时，它不留，`BOOT.PREV.BIN` 不动 |
 | ESP 上的 `VERSION`、`Ext4Dxe.efi`、`EFI/DARWIN/scan/`（系统扫描结果） | 换成新的 |
 | `boot_a` | 与新安装包相同时不动；不同时先试启动新的启动镜像，确认能进系统后再写入并整分区读回核对，失败时恢复原来的 `boot_a` 和 ESP 文件。两种情况都[标记为“启动成功”](INSTALL.md#会写哪些分区) |
-| 菜单配置 `EFI/UniXNU/unixnu.toml`、本机身份、传感器校准包 | 保留；没有传感器校准包时补上 |
+| 菜单配置 `EFI/UniXNU/unixnu.toml`、本机身份、传感器校准包 | 保留；没有传感器校准包时补上。不写 `EFI/erhai-installer/`，也不加“安装与更新”菜单项 |
 | Data 卷（你的文件和设置）、NVRAM、Android、Linux、分区布局 | `update` 不动。新系统第一次启动时，Data 卷跟上系统自带的 Data 模板：系统完整性保护留给 Apple 安装程序的路径（如 `/Library/Apple`）换成模板里的，其他地方只补 Data 卷还没有的条目，已有的一律不改 |
 
 被替换的 ESP 文件先备份到 `--work/update-backup/<时间>/`，同一个 `--work` 可以反复用于升级。完成时打印例如 `ESP boot components updated. boot_a and the Data volume were not written.`，平板重启进入新版本。中途断了，再运行一次同样的命令。新的 ESP 文件在切换系统之前就以 `.NEW` 放在旧文件旁边；切换之后断的，下一次 `update` 找到它们，只需改名。在换 `boot_a` 的途中断的，`boot_a` 里是安装环境或只写了一半的镜像，它从同一个 `--work` 的备份取回原来的 `boot_a`，接着做完。换了 `--work` 就会拒绝，并打印怎样把备份刷回去。
