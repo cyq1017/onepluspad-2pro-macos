@@ -788,16 +788,18 @@ static ErhaiOskRect caretOf(TouchKeyboardController *controller) {
     erhai_osk_touched(&rise, press.count == 1 && !_showsPad && ![NSUserDefaults.standardUserDefaults boolForKey:@"IconOnly"]);  // the switch in boards/erhai/status-profile.json5
     if (rise.up != shown) [self settle];
     [self answer];
-    if (rise.mode != ERHAI_OSK_AUTO) return;
-    under = ownerAt(press);
-    const Contact down = press;
-    if (rise.watched) dispatch_async(applications, ^{ self->partsBelow = partsAt(down); });
-    textBefore = self.textClient;
-    caretBefore = caretOf(textBefore);
+    if (!erhai_osk_by_tap(&rise)) return;
     const unsigned finger = rise.finger;
-    for (unsigned i = 0; i < sizeof(kNudges) / sizeof(kNudges[0]); ++i) after(kNudges[i], ^{ nudgeApplication(); });
-    for (unsigned i = 0; i < sizeof(kLooks) / sizeof(kLooks[0]); ++i)
-        after(kLooks[i], ^{ if (self->rise.finger == finger) [self look]; });
+    if (rise.watched) {
+        under = ownerAt(press);
+        const Contact down = press;
+        dispatch_async(applications, ^{ self->partsBelow = partsAt(down); });
+        textBefore = self.textClient;
+        caretBefore = caretOf(textBefore);
+        for (unsigned i = 0; i < sizeof(kNudges) / sizeof(kNudges[0]); ++i) after(kNudges[i], ^{ nudgeApplication(); });
+        for (unsigned i = 0; i < sizeof(kLooks) / sizeof(kLooks[0]); ++i)
+            after(kLooks[i], ^{ if (self->rise.finger == finger) [self look]; });
+    }
     after(kLooks[sizeof(kLooks) / sizeof(kLooks[0]) - 1], ^{
         erhai_osk_unwatch(&self->rise, finger);
         [self lowerWithoutText];  // a page can drop its focus without a word

@@ -1054,7 +1054,11 @@ run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sa
 [[test]]
 name = "osk-policy"
 paths = ["userland/osk/"]
-run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all userland/osk/tests/osk_policy.cpp -o $OUT/t && $OUT/t userland/osk/tests/taps.txt"
+run = '''
+! grep -q 'ERHAI_OSK_AUTO' userland/osk/TouchKeyboard.m || exit 1
+grep -qFx '    if (!erhai_osk_by_tap(&rise)) return;' userland/osk/TouchKeyboard.m
+c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all userland/osk/tests/osk_policy.cpp -o "$OUT/t" && "$OUT/t" userland/osk/tests/taps.txt
+'''
 
 [[test]]
 name = "touch-keys"
